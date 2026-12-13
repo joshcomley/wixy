@@ -296,8 +296,15 @@ html, body {
 }
 
 .wx-version-dialog {
+  /* Bounds are the VISIBLE screen: percentages resolve against the fixed
+     backdrop, which a phone browser resizes around its own bars. No viewport
+     units here: they ignore those bars (and are skewed by the html zoom). */
   width: 380px;
-  max-width: 92vw;
+  max-width: 100%;
+  max-height: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--wx-surface);
   border-radius: var(--wx-radius);
   box-shadow: var(--wx-shadow);
@@ -305,6 +312,18 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.wx-version-dialog > * {
+  flex-shrink: 0;
+}
+
+/* A long "What's new" list scrolls on its own so the buttons stay on screen;
+   the floor lets the whole dialog scroll on very short screens. */
+.wx-version-dialog > .wx-version-notes {
+  flex: 0 1 auto;
+  min-height: 6rem;
+  overflow-y: auto;
 }
 
 .wx-version-dialog h3 {
@@ -337,6 +356,10 @@ html, body {
   flex-direction: column;
   gap: 4px;
   font-size: 0.875rem;
+}
+
+.wx-version-notes li {
+  flex-shrink: 0;
 }
 
 .wx-version-notes .wx-version-notes-loading {
