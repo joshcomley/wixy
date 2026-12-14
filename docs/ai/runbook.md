@@ -158,6 +158,7 @@ at startup, one project in v1 but nothing assumes it — Inv 1):
 | `locale` | `"en-GB"` | site locale |
 | `indexable` | `false` | gates `robots.txt`/`noindex`/`sitemap.xml` (build-time) plus the live `X-Robots-Tag: noindex` response header (request-time, Inv 37) on `/images/*` and the exact endpoints `/api/version` and `/api/version/notes` — never a broader `/api/version*` prefix; stays `false` permanently for this staging/admin host — the public canonical builds with a CLI `--indexable true` override instead (see "Public site: GitHub Pages custom domain" below) |
 | `media` | `{maxLongSidePx: 2000, jpegQuality: 85}` | the upload downscale/re-encode limits ([media.md](media.md)) |
+| `previewOnlyClasses` | `["draft-flag"]` | class names of notes for the owner ("review this before launch"): kept in the editor preview, **removed from every published build** (decisions/00218) |
 
 ## Config & secrets
 

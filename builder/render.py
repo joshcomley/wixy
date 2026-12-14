@@ -111,6 +111,21 @@ def _mark_nav_active(body: Tag, current_url: str) -> None:
                 link["class"] = [*classes, "active"]
 
 
+def strip_preview_only(body: Tag, classes: tuple[str, ...]) -> None:
+    """Remove every element carrying one of the project's `previewOnlyClasses`.
+
+    These are notes for the site owner (e.g. "review this wording before it goes
+    live") that the editor preview must show but the public site must never carry —
+    not even hidden by CSS, since the text would still be in the page source and in
+    search-engine snippets. Runs after bindings so a note's bound content is validated
+    identically in both modes.
+    """
+    for class_name in classes:
+        for el in body.find_all(class_=class_name):
+            if isinstance(el, Tag) and not el.decomposed:
+                el.decompose()
+
+
 def prepare_page_body(source: SiteSource, slug: str) -> tuple[BeautifulSoup, Tag, str]:
     """Load a page's template, verify + inject its partials, return `(soup, body,
     file_label)`.
@@ -150,6 +165,8 @@ def render_page(
 
     ctx = ResolveContext(page=page_content, glob=resolved_global_content(source))
     apply_bindings(body, ctx, mode=mode, file_label=file_label, sink=sink, site_root=source.root)
+    if mode == "publish":
+        strip_preview_only(body, source.project.preview_only_classes)
     _mark_nav_active(body, page_url(slug))
 
     meta_raw = page_content.get("meta")

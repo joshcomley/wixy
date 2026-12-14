@@ -380,3 +380,39 @@ class TestCollectionRendering:
         # item two: book=false -> only the Enquire link survives
         item_two_links = {a.string: a["href"] for a in items[1].find_all("a")}
         assert item_two_links == {"Enquire": "/about.html#enquire"}
+
+
+class TestPreviewOnlyClasses:
+    """`previewOnlyClasses` (decisions/00218): a note for the
+    site owner shows in the editor preview but never reaches a published build — the
+    Cottage Aesthetics "Purdi to review ... before this goes live" banner shipped to
+    the public site because nothing distinguished it from ordinary content."""
+
+    @staticmethod
+    def _source(mini_site_source: SiteSource, classes: tuple[str, ...]) -> SiteSource:
+        project = dataclasses.replace(mini_site_source.project, preview_only_classes=classes)
+        return dataclasses.replace(mini_site_source, project=project)
+
+    @staticmethod
+    def _count(html: str, class_name: str) -> int:
+        return len(BeautifulSoup(html, "html5lib").find_all(class_=class_name))
+
+    def test_publish_removes_preview_only_elements(self, mini_site_source: SiteSource) -> None:
+        source = self._source(mini_site_source, ("tags",))
+        assert self._count(render_page(mini_site_source, "index", mode="publish"), "tags") > 0
+        assert self._count(render_page(source, "index", mode="publish"), "tags") == 0
+
+    def test_preview_keeps_preview_only_elements(self, mini_site_source: SiteSource) -> None:
+        source = self._source(mini_site_source, ("tags",))
+        assert self._count(render_page(source, "index", mode="preview"), "tags") > 0
+
+    def test_other_content_untouched(self, mini_site_source: SiteSource) -> None:
+        source = self._source(mini_site_source, ("tags",))
+        html = render_page(source, "index", mode="publish")
+        assert self._count(html, "hours") > 0
+        assert "01234 567890" in html
+
+    def test_unconfigured_project_strips_nothing(self, mini_site_source: SiteSource) -> None:
+        before = render_page(mini_site_source, "index", mode="publish")
+        after = render_page(self._source(mini_site_source, ()), "index", mode="publish")
+        assert before == after
