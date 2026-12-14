@@ -34,6 +34,7 @@ from builder.content import GLOBAL_CONTENT_NAME
 from builder.jsontypes import JsonObject, JsonValue
 from builder.render import SiteSource
 from builder.theme import theme_to_dict
+from wixy_server.diff_labels import DiffLabeler
 from wixy_server.ledger import read_ledger
 from wixy_server.restore import worktree_at_sha
 from wixy_server.site_source import build_site_source
@@ -115,6 +116,7 @@ def _diff_group(
     new_source: SiteSource,
     file_key: str,
     kinds: dict[str, dict[str, str]],
+    labeler: DiffLabeler | None = None,
 ) -> list[JsonValue]:
     """The `changes` entries for one file_key, or `[]` when the group has no
     differences (the caller omits empty groups). A container absent on one
@@ -129,7 +131,7 @@ def _diff_group(
     new_dict: JsonObject = new_container if isinstance(new_container, dict) else {}
     triples: list[tuple[str, JsonValue, JsonValue]] = []
     _diff_entries(old_dict, new_dict, "", triples)
-    return [
+    entries: list[JsonObject] = [
         {
             "key": dotted_path,
             "kind": (
@@ -140,6 +142,9 @@ def _diff_group(
         }
         for dotted_path, old_value, new_value in triples
     ]
+    if labeler is None:
+        return list(entries)
+    return [labeler.annotate(file_key, entry) for entry in entries]
 
 
 def build_version_diff(
@@ -163,6 +168,7 @@ def build_version_diff(
         # lazily by `extract_bindings_map` — after the `with` exits the
         # scratch worktree is gone and template reads would fail.
         kinds = binding_kind_lookup(new_source)
+        labeler = DiffLabeler.build(new_source)
     old_source: SiteSource | None = None
     if previous is not None:
         with worktree_at_sha(paths, previous.sha) as scratch:
@@ -175,11 +181,12 @@ def build_version_diff(
 
     changes: dict[str, JsonValue] = {}
     for file_key in file_keys:
-        group = _diff_group(old_source, new_source, file_key, kinds)
+        group = _diff_group(old_source, new_source, file_key, kinds, labeler)
         if group:
             changes[file_key] = group
     return {
         "version": entry.version,
         "of": previous.version if previous is not None else None,
         "changes": changes,
+        "titles": labeler.titles_payload(list(changes)),
     }

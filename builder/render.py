@@ -10,7 +10,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup, Doctype, Tag
 
-from builder.bindings import Mode, ResolveContext, apply_bindings
+from builder.bindings import ATTR_HIDDEN, Mode, ResolveContext, apply_bindings
 from builder.config import ProjectConfig
 from builder.content import GLOBAL_CONTENT_NAME, content_path, load_json_object
 from builder.errors import BuildError, ValidationResult
@@ -126,6 +126,27 @@ def strip_preview_only(body: Tag, classes: tuple[str, ...]) -> None:
                 el.decompose()
 
 
+ATTR_PREVIEW_ONLY = "data-wx-preview-only"
+
+
+def mark_preview_only(body: Tag, classes: tuple[str, ...]) -> None:
+    """Preview mode: tag every `previewOnlyClasses` element with
+    `data-wx-preview-only="1"` so the editor overlay can label it as a note for the
+    owner and offer "Mark as done". A note whose text has been cleared (the owner
+    marked it done) also gets `data-wx-hidden="1"` — it disappears from the preview,
+    while publish removes it outright either way (decisions/00219).
+    """
+    seen: set[int] = set()
+    for class_name in classes:
+        for el in body.find_all(class_=class_name):
+            if not isinstance(el, Tag) or el.decomposed or id(el) in seen:
+                continue
+            seen.add(id(el))
+            el[ATTR_PREVIEW_ONLY] = "1"
+            if not el.get_text(strip=True):
+                el[ATTR_HIDDEN] = "1"
+
+
 def prepare_page_body(source: SiteSource, slug: str) -> tuple[BeautifulSoup, Tag, str]:
     """Load a page's template, verify + inject its partials, return `(soup, body,
     file_label)`.
@@ -167,6 +188,8 @@ def render_page(
     apply_bindings(body, ctx, mode=mode, file_label=file_label, sink=sink, site_root=source.root)
     if mode == "publish":
         strip_preview_only(body, source.project.preview_only_classes)
+    else:
+        mark_preview_only(body, source.project.preview_only_classes)
     _mark_nav_active(body, page_url(slug))
 
     meta_raw = page_content.get("meta")

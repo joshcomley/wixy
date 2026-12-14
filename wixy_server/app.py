@@ -136,6 +136,7 @@ from wixy_server.routes_livechat_media import router as livechat_media_router
 from wixy_server.routes_preview import DEFAULT_PREVIEW_STALENESS_THRESHOLD_S
 from wixy_server.routes_preview import router as preview_router
 from wixy_server.routes_public import router as public_router
+from wixy_server.routes_review import router as review_router
 from wixy_server.routes_system import router as system_router
 from wixy_server.routes_version import router as version_router
 from wixy_server.routes_versions import router as versions_router
@@ -876,6 +877,7 @@ def create_app(
     app.include_router(internal_router)
     app.include_router(version_router)
     app.include_router(preview_router)
+    app.include_router(review_router)
     app.include_router(admin_api_router)
     app.include_router(chat_router)
     app.include_router(engine_router)

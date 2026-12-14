@@ -228,6 +228,24 @@ export interface PublishDiffEntry {
   kind: string;
   old: JsonValue;
   new: JsonValue;
+  /** Human wording from the server (decisions/00219): "Paragraph 2", "Button
+   * text"… Absent on an older server — the UI de-camel-cases `key` instead. */
+  label?: string;
+  /** Where on the page it sits ("Section “Quality from within”"). */
+  hint?: string;
+  /** An owner note (a `previewOnlyClasses` element) — never website text. */
+  previewOnly?: boolean;
+}
+
+/** The publish preview's in-context facts (decisions/00220): which pages have
+ * changes to show in a frame, plus the plain-line cases. */
+export interface ReviewSummary {
+  pages: Array<{ slug: string; title: string; count: number; notes: number }>;
+  pagesAdded: Array<{ slug: string; title: string }>;
+  pagesDeleted: Array<{ slug: string; title: string }>;
+  themeChanged: boolean;
+  /** A page to show a theme-only draft on. */
+  anyPage: string | null;
 }
 
 export interface ValidateError {
@@ -241,6 +259,9 @@ export interface PublishPreview {
   /** Keyed by page slug, `"_global"`, or `"theme"` — same grouping the ledger's
    * own `changed` summary uses. */
   changes: Record<string, PublishDiffEntry[]>;
+  /** `{file_key: "Skin Boosters"}` — each group's human name (decisions/00219). */
+  titles?: Record<string, string>;
+  review?: ReviewSummary;
   /** Staged media changes (decisions/00080): filenames with a replacement or
    * deletion pending at this publish. */
   mediaChanges: { replaced: string[]; deleted: string[] };
@@ -302,6 +323,7 @@ export interface VersionDiff {
   version: number;
   of: number | null;
   changes: Record<string, PublishDiffEntry[]>;
+  titles?: Record<string, string>;
 }
 
 export type RestoreOutcome =

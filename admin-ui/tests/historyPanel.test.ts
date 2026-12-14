@@ -297,7 +297,7 @@ describe("mountHistoryPanel — per-version Changes view", () => {
     const diff = panel.element.querySelector(".wx-history-diff");
     expect(diff).not.toBeNull();
     const row = diff?.querySelector(".wx-diff-row");
-    expect(row?.querySelector(".wx-diff-key")?.textContent).toBe("hero.title");
+    expect(row?.querySelector(".wx-diff-key")?.textContent).toBe("Title");
     const values = row?.querySelectorAll(".wx-diff-value");
     expect(values?.[0]?.textContent).toBe("V1 Title");
     expect(values?.[1]?.textContent).toBe("V2 Title");

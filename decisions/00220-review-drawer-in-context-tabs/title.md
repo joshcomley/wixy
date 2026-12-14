@@ -1,0 +1,1 @@
+Review & publish gets Changes, Before / After and List tabs that show edits on the page itself

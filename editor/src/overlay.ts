@@ -35,6 +35,11 @@ import { ensureResizesContentMeta, pinCoverToVisualViewport, pinToVisualViewport
 // decisions/00012 decision 8 flagged this for the editor to enforce).
 const NON_EDITABLE_LIST_KEYS = new Set(["@nav"]);
 
+// Owner notes (decisions/00219): the engine tags every `previewOnlyClasses`
+// element in preview mode; the overlay labels it and offers "Mark as done".
+const ATTR_PREVIEW_ONLY = "data-wx-preview-only";
+const NOTE_LABEL_TEXT = "Note for you \u2014 never shown on your website";
+
 interface OverlayState {
   page: string;
   bindings: PageBindings;
@@ -92,6 +97,7 @@ export function initOverlay(win: Window = window): () => void {
           // with it) — re-attach so the element stays visibility-togglable without
           // waiting for a reload (decisions/00073).
           if (el.hasAttribute("data-wx-if")) ensureIfToggle(el);
+          if (el.hasAttribute(ATTR_PREVIEW_ONLY)) syncNoteVisibility(el, value);
         }
         return;
       case "href":
@@ -124,6 +130,19 @@ export function initOverlay(win: Window = window): () => void {
       case "list":
       case "attr":
         return; // lists go through structural ops; attr bindings aren't inline-editable
+    }
+  }
+
+  /** A cleared note disappears from the preview (the server's own render does the
+   * same for a reload — builder/render.py `mark_preview_only`); typing text back in
+   * brings it back. */
+  function syncNoteVisibility(el: Element, value: string): void {
+    const empty = value.trim() === "";
+    if (empty) el.setAttribute("data-wx-hidden", "1");
+    else el.removeAttribute("data-wx-hidden");
+    const bar = el.previousElementSibling;
+    if (bar !== null && bar.classList.contains("wx-note-bar")) {
+      (bar as HTMLElement).hidden = empty;
     }
   }
 
@@ -592,6 +611,7 @@ export function initOverlay(win: Window = window): () => void {
   function handleClick(event: Event): void {
     if (!(event.target instanceof Element)) return;
     if (event.target.closest(".wx-if-eye-toggle") !== null) return; // owned by handleIfToggleClick
+    if (event.target.closest(".wx-note-bar") !== null) return; // owned by handleNoteDoneClick
 
     // Browse mode (decisions/00091): skip binding detection entirely — a bound
     // link still navigates (handlePlainAnchorClick doesn't care whether its
@@ -682,6 +702,47 @@ export function initOverlay(win: Window = window): () => void {
 
   function ensureIfToggles(): void {
     document.querySelectorAll("[data-wx-if]").forEach(ensureIfToggle);
+  }
+
+  // -- Owner notes: label + "Mark as done" (decisions/00219) ------------------------------------
+
+  /** Inserts the label bar as a SIBLING just before the note (never a child, so the
+   * note's own text read-back and `innerHTML` rewrites can't touch it). Idempotent. */
+  function ensureNoteBar(el: Element): void {
+    const existing = el.previousElementSibling;
+    if (existing !== null && existing.classList.contains("wx-note-bar")) return;
+    const bar = document.createElement("div");
+    bar.className = "wx-note-bar";
+    const label = document.createElement("span");
+    label.className = "wx-note-label";
+    label.textContent = NOTE_LABEL_TEXT;
+    const done = document.createElement("button");
+    done.type = "button";
+    done.className = "wx-note-done";
+    done.textContent = "Mark as done";
+    bar.append(label, done);
+    bar.hidden = el.hasAttribute("data-wx-hidden");
+    el.before(bar);
+  }
+
+  function ensureNoteBars(): void {
+    document.querySelectorAll(`[${ATTR_PREVIEW_ONLY}]`).forEach(ensureNoteBar);
+  }
+
+  /** "Mark as done" = the SAME op an ordinary inline text edit sends, with value
+   * `""`; the note then hides at once. Publish strips the note regardless. */
+  function handleNoteDoneClick(event: Event): void {
+    if (browseMode) return;
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest(".wx-note-done");
+    if (button === null) return;
+    event.preventDefault();
+    const note = button.closest(".wx-note-bar")?.nextElementSibling ?? null;
+    const key = note?.getAttribute("data-wx") ?? null;
+    if (note === null || key === null) return;
+    closePopover();
+    commitEdit({ element: note, key, kind: "text" }, "");
+    syncNoteVisibility(note, "");
   }
 
   // -- List item structural toolbar ----------------------------------------------------------
@@ -901,11 +962,13 @@ export function initOverlay(win: Window = window): () => void {
   }, win);
 
   ensureIfToggles();
+  ensureNoteBars();
 
   document.addEventListener("mouseover", handlePointerOver);
   document.addEventListener("mouseout", handlePointerOut);
   document.addEventListener("click", handleClick);
   document.addEventListener("click", handleIfToggleClick);
+  document.addEventListener("click", handleNoteDoneClick);
   document.addEventListener("click", handleListToolbarClick);
 
   sendToShell({ wx: 1, type: "ready" }, win);
@@ -916,7 +979,9 @@ export function initOverlay(win: Window = window): () => void {
     document.removeEventListener("mouseout", handlePointerOut);
     document.removeEventListener("click", handleClick);
     document.removeEventListener("click", handleIfToggleClick);
+    document.removeEventListener("click", handleNoteDoneClick);
     document.removeEventListener("click", handleListToolbarClick);
+    document.querySelectorAll(".wx-note-bar").forEach((bar) => bar.remove());
     clearHoverChrome();
     clearItemToolbar();
     closePopover();

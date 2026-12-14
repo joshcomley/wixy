@@ -70,8 +70,9 @@ export function chipLabel(kind: BindingKind): string {
   }
 }
 
-/** Overlay chrome injected INTO content elements (today: the data-wx-if eye
- * toggle's button — overlay.ts `ensureIfToggle`). Every value read/seed path
+/** Overlay chrome injected INTO content elements (the data-wx-if eye toggle's
+ * button — overlay.ts `ensureIfToggle` — and the owner-note bar, which sits as a
+ * SIBLING of the note so a list item read-back could otherwise swallow it). Every value read/seed path
  * excludes nodes matching this so editor chrome can never leak into committed
  * content (the 2026-07-21 incident, decisions/00073). */
-export const OVERLAY_CHROME_SELECTOR = ".wx-if-eye-toggle";
+export const OVERLAY_CHROME_SELECTOR = ".wx-if-eye-toggle, .wx-note-bar";
