@@ -279,6 +279,10 @@ class ProjectConfig:
     indexable: bool
     media: MediaConfig
     admin_sections: tuple[AdminSection, ...] = ()
+    # Class names marking an element as a note for the site owner (a review/draft
+    # banner): shown in the editor preview, removed from every published build.
+    # decisions/00218.
+    preview_only_classes: tuple[str, ...] = ()
 
 
 def load_project_config(path: Path) -> ProjectConfig:
@@ -307,7 +311,25 @@ def load_project_config(path: Path) -> ProjectConfig:
         indexable=bool(data.get("indexable", False)),
         media=media,
         admin_sections=_parse_admin_sections(data),
+        preview_only_classes=_parse_preview_only_classes(data.get("previewOnlyClasses")),
     )
+
+
+def _parse_preview_only_classes(raw: JsonValue) -> tuple[str, ...]:
+    """`previewOnlyClasses`: a list of bare CSS class names. Malformed entries are
+    skipped with a warning (the same skip-don't-crash posture as `adminSections`)."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        logger.warning("previewOnlyClasses: ignoring non-list value: %r", raw)
+        return ()
+    classes: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item.strip() and not any(c.isspace() for c in item):
+            classes.append(item)
+        else:
+            logger.warning("previewOnlyClasses: skipping malformed class name: %r", item)
+    return tuple(classes)
 
 
 def load_all_projects(projects_dir: Path) -> dict[str, ProjectConfig]:

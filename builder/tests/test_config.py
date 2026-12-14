@@ -499,3 +499,21 @@ class TestTabParsing:
         config = load_project_config(_write(tmp_path, _section_with_collection({"tab": 640})))
 
         assert config.admin_sections[0].collections[0].tab is None
+
+
+class TestPreviewOnlyClasses:
+    def test_absent_defaults_to_empty(self, tmp_path: Path) -> None:
+        assert load_project_config(_write(tmp_path, _MINIMAL_PROJECT)).preview_only_classes == ()
+
+    def test_parses_class_names(self, tmp_path: Path) -> None:
+        data = {**_MINIMAL_PROJECT, "previewOnlyClasses": ["draft-flag", "owner-note"]}
+        cfg = load_project_config(_write(tmp_path, data))
+        assert cfg.preview_only_classes == ("draft-flag", "owner-note")
+
+    def test_skips_malformed_entries(self, tmp_path: Path) -> None:
+        data = {**_MINIMAL_PROJECT, "previewOnlyClasses": ["ok", "", "two words", 3, None]}
+        assert load_project_config(_write(tmp_path, data)).preview_only_classes == ("ok",)
+
+    def test_non_list_ignored(self, tmp_path: Path) -> None:
+        data = {**_MINIMAL_PROJECT, "previewOnlyClasses": "draft-flag"}
+        assert load_project_config(_write(tmp_path, data)).preview_only_classes == ()

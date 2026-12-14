@@ -35,3 +35,11 @@ class TestGallerySlidersRegistry:
 
     def test_visible_field_is_toggle_kind(self) -> None:
         assert _field_kind("gallery.sliders", "visible") == "toggle"
+
+
+class TestReviewNotesNeverPublished:
+    def test_draft_flag_is_preview_only(self) -> None:
+        """The site's `.draft-flag` banners are review notes for the owner; the public
+        build must never carry them (decisions/00218)."""
+        config = load_project_config(_CA_PROJECT_PATH)
+        assert "draft-flag" in config.preview_only_classes
