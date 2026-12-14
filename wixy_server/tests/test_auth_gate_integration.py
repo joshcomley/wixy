@@ -282,3 +282,14 @@ class TestNonAdminPathsNeverGated:
         # 503 (no live.json yet) is the CORRECT unauthenticated answer here — the
         # point is it's not 401/302, i.e. the auth gate never touched this path.
         assert response.status_code == 503
+
+
+@pytest.mark.usefixtures("configured_env", "patched_jwks_fetch")
+def test_admin_review_without_token_redirects_to_root(
+    storage_root: Path, wixy_repo_root: Path
+) -> None:
+    app = create_app(storage_root=storage_root, wixy_repo_root=wixy_repo_root)
+    with TestClient(app, follow_redirects=False) as client:
+        response = client.get("/admin/review/index.html?side=marked")
+    assert response.status_code == 302
+    assert response.headers["location"] == "/"

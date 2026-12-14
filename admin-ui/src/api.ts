@@ -237,6 +237,17 @@ export interface PublishDiffEntry {
   previewOnly?: boolean;
 }
 
+/** The publish preview's in-context facts (decisions/00220): which pages have
+ * changes to show in a frame, plus the plain-line cases. */
+export interface ReviewSummary {
+  pages: Array<{ slug: string; title: string; count: number; notes: number }>;
+  pagesAdded: Array<{ slug: string; title: string }>;
+  pagesDeleted: Array<{ slug: string; title: string }>;
+  themeChanged: boolean;
+  /** A page to show a theme-only draft on. */
+  anyPage: string | null;
+}
+
 export interface ValidateError {
   code: string;
   message: string;
@@ -250,6 +261,7 @@ export interface PublishPreview {
   changes: Record<string, PublishDiffEntry[]>;
   /** `{file_key: "Skin Boosters"}` — each group's human name (decisions/00219). */
   titles?: Record<string, string>;
+  review?: ReviewSummary;
   /** Staged media changes (decisions/00080): filenames with a replacement or
    * deletion pending at this publish. */
   mediaChanges: { replaced: string[]; deleted: string[] };

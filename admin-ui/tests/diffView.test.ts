@@ -251,3 +251,14 @@ describe("renderDiffGroups — readable rows", () => {
     expect(el.querySelectorAll(".wx-diff-side img.wx-diff-thumb")).toHaveLength(2);
   });
 });
+
+describe("wordDiff punctuation", () => {
+  it("highlights only the added ', your nurse', not the whole word before the comma", () => {
+    const el = renderDiffGroups(
+      { index: [{ key: "a.b", kind: "text", old: "Meet Purdi", new: "Meet Purdi, your nurse" }] },
+      { emptyText: "none" },
+    );
+    expect(el.querySelectorAll("del.wx-diff-removed")).toHaveLength(0);
+    expect(el.querySelector("ins.wx-diff-added")?.textContent).toBe(", your nurse");
+  });
+});

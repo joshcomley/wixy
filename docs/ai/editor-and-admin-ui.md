@@ -308,7 +308,7 @@ dump, decisions/00081). Plain rows are stacked cards (decisions/00219): the serv
 `hint` (else the de-camel-cased key), a "Before" and an "After" block with word-level
 removed/added highlighting (`wordDiff`), group headings from the payload's `titles` (page's own
 name; `_global` = "Whole site"), and `previewOnly` owner notes shown as "Marked as done" when
-cleared or an amber "Note for you" card; `mediaPanel.ts` + `mediaDialog.ts` (library + picker);
+cleared or an amber "Note for you" card; `reviewTabs.ts` (the review drawer's Changes / Before / After / List tabs, page chips and change stepper over the `/admin/review/` frames, decisions/00220; the History Changes view stays List-only); `mediaPanel.ts` + `mediaDialog.ts` (library + picker);
 `chatPanel.ts` + `markdown.ts` (see [ai-chat.md](ai-chat.md)); `themePanel.ts` + `themeVars.ts`
 + `googleFonts.ts` + `googleFontsCatalog.ts` (site-theme editing with live preview);
 `contactPanel.ts` + `mapPicker.ts` + `mapPickerModel.ts` (the Contact main tab + its map

@@ -32,6 +32,7 @@ import type {
   UpstreamCommit,
 } from "./api";
 import { renderDiffGroups } from "./diffView";
+import { mountReviewTabs, reviewHasContext } from "./reviewTabs";
 import { PUBLISH_STAGE_LABELS } from "./publishStages";
 import { setButtonBusy, setButtonIdle } from "./spinnerButton";
 
@@ -360,6 +361,7 @@ export function mountPublishDrawer(deps: PublishDrawerDeps): PublishDrawer {
 
   function renderReviewable(preview: PublishPreview): void {
     body.innerHTML = "";
+    body.classList.remove("wx-drawer-body-review");
 
     const upstreamEl = renderUpstream(deps.upstream);
     if (upstreamEl !== null) body.appendChild(upstreamEl);
@@ -367,12 +369,24 @@ export function mountPublishDrawer(deps: PublishDrawerDeps): PublishDrawer {
     const mediaEl = renderMediaChanges(preview.mediaChanges);
     if (mediaEl !== null) body.appendChild(mediaEl);
 
-    body.appendChild(
-      renderDiffGroups(preview.changes, {
-        emptyText: "No content edits to review.",
-        titles: preview.titles,
-      }),
-    );
+    // Three views (decisions/00220) when the server could say what changed on which
+    // page; the plain stacked list (the first of the old drawer) otherwise.
+    const review = preview.review;
+    let footer: HTMLElement = body;
+    if (reviewHasContext(review)) {
+      body.classList.add("wx-drawer-body-review");
+      body.appendChild(mountReviewTabs(preview, review).element);
+      footer = document.createElement("div");
+      footer.className = "wx-review-footer";
+      body.appendChild(footer);
+    } else {
+      body.appendChild(
+        renderDiffGroups(preview.changes, {
+          emptyText: "No content edits to review.",
+          titles: preview.titles,
+        }),
+      );
+    }
 
     const messageRow = document.createElement("label");
     messageRow.className = "wx-field-row";
@@ -382,13 +396,13 @@ export function mountPublishDrawer(deps: PublishDrawerDeps): PublishDrawer {
     messageInput.type = "text";
     messageInput.value = DEFAULT_MESSAGE;
     messageRow.append(messageLabel, messageInput);
-    body.appendChild(messageRow);
+    footer.appendChild(messageRow);
 
     const confirmButton = document.createElement("button");
     confirmButton.type = "button";
     confirmButton.className = "wx-publish-confirm";
     confirmButton.textContent = "Publish";
-    body.appendChild(confirmButton);
+    footer.appendChild(confirmButton);
 
     // decisions/00071 — with no staged changes AND no upstream commits to
     // merge, a publish records a version that changes nothing (the live SHA
@@ -401,7 +415,7 @@ export function mountPublishDrawer(deps: PublishDrawerDeps): PublishDrawer {
       const hint = document.createElement("p");
       hint.className = "wx-publish-empty-hint";
       hint.textContent = "Nothing to publish — make an edit first.";
-      body.appendChild(hint);
+      footer.appendChild(hint);
     }
 
     confirmButton.addEventListener("click", () => {

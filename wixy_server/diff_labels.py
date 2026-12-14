@@ -99,6 +99,10 @@ class DiffLabeler:
                 return f"Section “{heading}”"
         return f"In the {lbl.landmark.lower()}" if lbl.landmark else None
 
+    def binds(self, file_key: str, key: str, kind: str) -> bool:
+        """Does `file_key`'s template bind `key` as `kind`?"""
+        return (key, kind) in self._labels.get(file_key, {})
+
     def titles_payload(self, file_keys: list[str]) -> JsonObject:
         out: JsonObject = {}
         for key in file_keys:

@@ -148,9 +148,10 @@ interface Segment {
 const MAX_DIFF_WORDS = 500;
 
 function tokenize(text: string): string[] {
-  // A word with the whitespace around it, so a changed run highlights as one block
-  // ("New treatment") rather than word, gap, word.
-  return text.match(/\s*\S+\s*/g) ?? [];
+  // A word (or one punctuation mark) with the whitespace around it, so a changed run
+  // highlights as one block ("New treatment") and a trailing comma is its own token.
+  // Must match wixy_server/review_marks.py `_tokens`.
+  return text.match(/\s*(?:[\p{L}\p{N}_'\u2019-]+|[^\p{L}\p{N}_\s])\s*/gu) ?? [];
 }
 
 function pushSegment(out: Segment[], text: string, changed: boolean): void {

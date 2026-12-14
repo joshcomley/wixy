@@ -28,7 +28,6 @@ from starlette.responses import Response
 
 from builder.bindings_map import bindings_map_to_dict, extract_bindings_map
 from builder.config import ProjectConfig
-from builder.content import dotted_get
 from builder.errors import BuildError
 from builder.jsontypes import JsonObject, JsonValue
 from builder.render import SiteSource
@@ -48,7 +47,6 @@ from wixy_server.checkout import (
     current_sha,
     ensure_checkout,
 )
-from wixy_server.diff_labels import DiffLabeler
 from wixy_server.draft_repair import RepairResult, run_repair
 from wixy_server.draft_sanitize import sanitize_set_ops
 from wixy_server.draft_validate import (
@@ -90,12 +88,13 @@ from wixy_server.overlay import (
 from wixy_server.publisher import PublishError, PublishJob, PublishResult, run_publish
 from wixy_server.reports import ReportResult, submit_report
 from wixy_server.restore import RestoreError, RestoreResult, run_restore
+from wixy_server.review_marks import build_change_entries, review_summary
 from wixy_server.settings import Settings
 from wixy_server.site_source import build_site_source
 from wixy_server.storage import ProjectPaths
 from wixy_server.thumbnails import ThumbnailError, load_thumbnail, save_thumbnail
 from wixy_server.treelock import tree_lock
-from wixy_server.version_diff import binding_kind_lookup, build_version_diff, container_for
+from wixy_server.version_diff import build_version_diff
 from wixy_server.watcher import WatcherStatus
 
 logger = logging.getLogger(__name__)
@@ -1022,19 +1021,7 @@ def _build_publish_preview(
 ) -> JsonObject:
     old_source = build_site_source(project, paths.repo)
     merged = merge_overlay(old_source, overlay)
-    kinds = binding_kind_lookup(merged)
-    labeler = DiffLabeler.build(merged)
-
-    changes: dict[str, list[JsonValue]] = {}
-    for key in sorted(overlay.ops):
-        op = overlay.ops[key]
-        file_key, sep, dotted_path = key.partition(":")
-        if not sep:
-            continue  # malformed key (no ':') — same defensive skip merge_overlay uses
-        _, old_value = dotted_get(container_for(old_source, file_key), dotted_path)
-        kind = "theme" if file_key == "theme" else kinds.get(file_key, {}).get(dotted_path, "text")
-        entry: JsonObject = {"key": dotted_path, "kind": kind, "old": old_value, "new": op.value}
-        changes.setdefault(file_key, []).append(labeler.annotate(file_key, entry))
+    changes, labeler = build_change_entries(old_source, merged, overlay)
 
     validate_result = validate_merged_for_publish(merged, paths)
 
@@ -1061,6 +1048,7 @@ def _build_publish_preview(
             file_key: [entry for entry in entries] for file_key, entries in changes.items()
         },
         "titles": labeler.titles_payload(list(changes)),
+        "review": review_summary(merged, overlay, changes, labeler),
         "mediaChanges": cast(JsonObject, media_changes),
         # Total staged draft changes — content ops + staged page adds/deletes
         # (a staged page deletion produces no `changes` entries, so the review

@@ -2033,6 +2033,13 @@ class TestGetPublishPreview:
         assert response.json() == {
             "changes": {},
             "titles": {},
+            "review": {
+                "pages": [],
+                "pagesAdded": [],
+                "pagesDeleted": [],
+                "themeChanged": False,
+                "anyPage": "index",
+            },
             "mediaChanges": {"replaced": [], "deleted": []},
             "opCount": 0,
             "validate": {"ok": True, "errors": []},
