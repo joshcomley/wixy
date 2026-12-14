@@ -3,6 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublishPreview, ReviewSummary } from "../src/api";
+import { THROB_RING_CLASS } from "../src/reviewThrob";
 import { mountReviewTabs, REVIEW_TAB_STORAGE_KEY, reviewHasContext } from "../src/reviewTabs";
 
 function memoryStorage(initial: Record<string, string> = {}): Storage {
@@ -167,29 +168,73 @@ describe("plain-line cases", () => {
 });
 
 describe("change stepper", () => {
-  it("shows 'Change 1 of N', steps with wrap-around and scrolls + pulses", () => {
+  it("shows '1 / N', steps with wrap-around, scrolls (smooth) and throbs the ring", () => {
     const { element } = mountReviewTabs(PREVIEW, review(), memoryStorage());
     const frame = element.querySelector("iframe")!;
     const els = loadFrame(frame, 3);
-    const stepper = element.querySelector<HTMLElement>(".wx-review-step-group")!;
+    const stepper = element.querySelector<HTMLElement>(".wx-review-stepper")!;
     expect(stepper.hidden).toBe(false);
-    expect(text(element.querySelector(".wx-review-step-label"))).toBe("Change 1 of 3");
+    expect(text(element.querySelector(".wx-review-step-label"))).toBe("1 / 3");
     expect(els[0]!.scrollIntoView).toHaveBeenCalled(); // auto-scroll to change 1
+    expect(els[0]!.ownerDocument.querySelector(`.${THROB_RING_CLASS}`)).not.toBeNull(); // and throb it
 
     element.querySelector<HTMLButtonElement>(".wx-review-step-next")!.click();
-    expect(text(element.querySelector(".wx-review-step-label"))).toBe("Change 2 of 3");
+    expect(text(element.querySelector(".wx-review-step-label"))).toBe("2 / 3");
     expect(els[1]!.scrollIntoView).toHaveBeenCalled();
-    expect(els[1]!.classList.contains("wx-pulse")).toBe(true);
+    expect(els[1]!.scrollIntoView).toHaveBeenLastCalledWith({ block: "center", behavior: "smooth" });
+    const ring = els[1]!.ownerDocument.querySelectorAll(`.${THROB_RING_CLASS}`);
+    expect(ring).toHaveLength(1); // one ring at a time, on the current change
 
     element.querySelector<HTMLButtonElement>(".wx-review-step-prev")!.click();
     element.querySelector<HTMLButtonElement>(".wx-review-step-prev")!.click();
-    expect(text(element.querySelector(".wx-review-step-label"))).toBe("Change 3 of 3");
+    expect(text(element.querySelector(".wx-review-step-label"))).toBe("3 / 3");
   });
 
   it("is hidden when the frame has no changes", () => {
     const { element } = mountReviewTabs(PREVIEW, review(), memoryStorage());
     loadFrame(element.querySelector("iframe")!, 0);
-    expect(element.querySelector<HTMLElement>(".wx-review-step-group")?.hidden).toBe(true);
+    expect(element.querySelector<HTMLElement>(".wx-review-stepper")?.hidden).toBe(true);
+  });
+});
+
+describe("keyboard and floating layout", () => {
+  it("steps with the arrow keys and J / K, but not while typing", () => {
+    document.body.innerHTML = "";
+    const { element } = mountReviewTabs(PREVIEW, review(), memoryStorage());
+    document.body.appendChild(element);
+    loadFrame(element.querySelector("iframe")!, 3);
+    const label = (): string => text(element.querySelector(".wx-review-step-label"));
+    const press = (key: string, target: EventTarget = document): void => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    };
+    press("ArrowRight");
+    expect(label()).toBe("2 / 3");
+    press("j");
+    expect(label()).toBe("3 / 3");
+    press("ArrowLeft");
+    press("k");
+    expect(label()).toBe("1 / 3");
+    const box = document.createElement("textarea");
+    document.body.appendChild(box);
+    press("ArrowRight", box);
+    expect(label()).toBe("1 / 3");
+  });
+
+  it("puts the pills and the stepper in one dock, the full-screen button outside it", () => {
+    const storage = memoryStorage({ [REVIEW_TAB_STORAGE_KEY]: "before-after" });
+    const { element } = mountReviewTabs(PREVIEW, review(), storage);
+    const dock = element.querySelector(".wx-review-dock")!;
+    expect(dock.querySelector(".wx-review-sides")).not.toBeNull();
+    expect(dock.querySelector(".wx-review-stepper")).not.toBeNull();
+    expect(dock.querySelector(".wx-review-max-btn")).toBeNull();
+    expect(element.querySelector(".wx-review-max-btn")).not.toBeNull();
+    expect(element.querySelector(".wx-review-stepper")?.parentElement?.className).toBe("wx-review-dock");
+  });
+
+  it("has no stepper row any more: the stepper is the floating pill only", () => {
+    const { element } = mountReviewTabs(PREVIEW, review(), memoryStorage());
+    expect(element.querySelectorAll(".wx-review-stepper")).toHaveLength(1);
+    expect(element.querySelector(".wx-review-stage > .wx-review-stepper")).toBeNull();
   });
 });
 
@@ -214,18 +259,40 @@ describe("Before / After", () => {
     expect(element.querySelector(".wx-review-side.is-active")?.textContent).toBe("Before");
   });
 
-  it("switching lands on the same change in the other frame", () => {
+  it("switching syncs the scroll position to the other frame (and applies on load if not yet loaded)", () => {
     const storage = memoryStorage({ [REVIEW_TAB_STORAGE_KEY]: "before-after" });
     const { element } = mountReviewTabs(PREVIEW, review(), storage);
     const frames = [...element.querySelectorAll<HTMLIFrameElement>("iframe")];
     const before = frames.find((f) => f.dataset["side"] === "before")!;
     const after = frames.find((f) => f.dataset["side"] === "after")!;
-    loadFrame(after, 3);
-    const beforeEls = loadFrame(before, 3);
-    element.querySelector<HTMLButtonElement>(".wx-review-step-next")!.click();
+    const keyed = (frame: HTMLIFrameElement, top: number): HTMLElement => {
+      const doc = document.implementation.createHTMLDocument("x");
+      const p = doc.createElement("p");
+      p.setAttribute("data-wx", "intro.body");
+      p.getBoundingClientRect = () => ({ top, bottom: top + 100, height: 100, width: 300 }) as DOMRect;
+      doc.body.appendChild(p);
+      const scrollEl = doc.documentElement;
+      Object.defineProperty(doc, "scrollingElement", { value: scrollEl, configurable: true });
+      scrollEl.scrollTop = 0;
+      Object.defineProperty(frame, "contentDocument", { value: doc, configurable: true });
+      frame.dispatchEvent(new Event("load"));
+      return p;
+    };
+    const afterP = keyed(after, 30); // 30px below the top in After
+    afterP.ownerDocument.documentElement.scrollTop = 500;
+    // Before not loaded yet: the switch is remembered ...
     element.querySelector<HTMLButtonElement>('.wx-review-side[data-side="before"]')!.click();
-    expect(beforeEls[1]!.scrollIntoView).toHaveBeenCalled();
-    expect(text(element.querySelector(".wx-review-step-label"))).toBe("Change 2 of 3");
+    expect(before.hidden).toBe(false);
+    // ... and lands when Before finishes loading: element top 400 absolute -> scroll 370
+    const doc = document.implementation.createHTMLDocument("y");
+    const bp = doc.createElement("p");
+    bp.setAttribute("data-wx", "intro.body");
+    bp.getBoundingClientRect = () => ({ top: 400 - doc.documentElement.scrollTop, bottom: 500, height: 100, width: 300 }) as DOMRect;
+    doc.body.appendChild(bp);
+    Object.defineProperty(doc, "scrollingElement", { value: doc.documentElement, configurable: true });
+    Object.defineProperty(before, "contentDocument", { value: doc, configurable: true });
+    before.dispatchEvent(new Event("load"));
+    expect(doc.documentElement.scrollTop).toBe(370);
   });
 });
 
@@ -244,12 +311,15 @@ describe("full screen", () => {
     };
   };
 
-  it("starts normal, with a Full screen button and a hidden restore button", () => {
+  it("starts normal, with one Full screen button", () => {
     const { mount } = drawer();
     const h = mount();
     expect(h.maximized()).toBe(false);
     expect(h.element.querySelector(".wx-review-max-btn")?.getAttribute("aria-label")).toBe("Full screen");
-    expect(h.element.querySelector<HTMLElement>(".wx-review-restore")?.hidden).toBe(true);
+    expect(h.element.querySelector(".wx-review-restore")).toBeNull();
+    const btn = h.element.querySelector(".wx-review-max-btn")!;
+    expect(btn.querySelector("svg")).not.toBeNull(); // a drawn icon, never a text glyph
+    expect(text(btn)).toBe("");
   });
 
   it("maximizes via the drawer class and restores with the floating button", () => {
@@ -258,13 +328,13 @@ describe("full screen", () => {
     h.element.querySelector<HTMLButtonElement>(".wx-review-max-btn")!.click();
     expect(h.maximized()).toBe(true);
     expect(d.classList.contains("wx-review-max")).toBe(true);
-    const restore = h.element.querySelector<HTMLButtonElement>(".wx-review-restore")!;
-    expect(restore.hidden).toBe(false);
+    const restore = h.element.querySelector<HTMLButtonElement>(".wx-review-max-btn")!;
     expect(restore.getAttribute("aria-label")).toBe("Show menus");
+    expect(restore.dataset["state"]).toBe("max");
     restore.click();
     expect(h.maximized()).toBe(false);
     expect(d.classList.contains("wx-review-max")).toBe(false);
-    expect(restore.hidden).toBe(true);
+    expect(restore.getAttribute("aria-label")).toBe("Full screen");
   });
 
   it("Escape restores; and only while maximized", () => {
@@ -296,16 +366,16 @@ describe("full screen", () => {
     const els = loadFrame(frame, 3);
     h.element.querySelector<HTMLButtonElement>(".wx-review-step-next")!.click();
     const label = (): string => text(h.element.querySelector(".wx-review-step-label"));
-    expect(label()).toBe("Change 2 of 3");
+    expect(label()).toBe("2 / 3");
 
     h.element.querySelector<HTMLButtonElement>(".wx-review-max-btn")!.click();
-    h.element.querySelector<HTMLButtonElement>(".wx-review-restore")!.click();
+    h.element.querySelector<HTMLButtonElement>(".wx-review-max-btn")!.click();
 
     expect(h.element.querySelector("iframe")).toBe(frame); // not reloaded: scroll survives
     expect(frame.getAttribute("src")).toBe("/admin/review/skin-boosters.html?side=marked");
-    expect(label()).toBe("Change 2 of 3");
+    expect(label()).toBe("2 / 3");
     expect(h.tab()).toBe("changes");
-    expect(els[1]!.classList.contains("wx-pulse")).toBe(true);
+    expect(els[1]!.ownerDocument.querySelector(`.${THROB_RING_CLASS}`)).not.toBeNull();
   });
 
   it("Before / After keeps its pills in the tree while maximized and the side survives", () => {
@@ -314,7 +384,7 @@ describe("full screen", () => {
     h.element.querySelector<HTMLButtonElement>('.wx-review-side[data-side="before"]')!.click();
     h.element.querySelector<HTMLButtonElement>(".wx-review-max-btn")!.click();
     expect(h.element.querySelectorAll(".wx-review-side")).toHaveLength(2);
-    h.element.querySelector<HTMLButtonElement>(".wx-review-restore")!.click();
+    h.element.querySelector<HTMLButtonElement>(".wx-review-max-btn")!.click();
     expect(h.element.querySelector(".wx-review-side.is-active")?.textContent).toBe("Before");
   });
 
