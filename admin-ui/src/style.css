@@ -5550,6 +5550,16 @@ div.wx-media-thumb {
   color: #fff;
 }
 
+/* The floating restore button: round, 44px, and parked just BELOW the site's
+   own header bar (~60px) so it never sits on top of the site's menu icon. */
+.wx-review-restore {
+  top: calc(72px + env(safe-area-inset-top, 0px));
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
 .wx-review-restore:hover,
 .wx-review-restore:focus-visible,
 .wx-review-restore:active {
