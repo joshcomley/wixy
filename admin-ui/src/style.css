@@ -5504,70 +5504,42 @@ div.wx-media-thumb {
   display: none;
 }
 
-.wx-review-stepper {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 3px 12px;
-  background: var(--wx-canvas);
-  border-bottom: 1px solid var(--wx-border);
-  font: 600 0.8125rem/1 system-ui, sans-serif;
-  color: var(--wx-ink);
-}
-
-.wx-review-stepper {
-  position: relative;
-  min-height: 42px;
-}
-
-.wx-review-step-group {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.wx-review-step-group[hidden] {
-  display: none;
-}
-
-.wx-review-max-btn,
-.wx-review-restore {
+/* Floating controls (decisions/00221): one round Full screen / Show menus button top-right,
+   parked just below the site's own header (~60px); a bottom dock holds the Before | After
+   pills (left) and the "< 2 / 5 >" stepper (right). The dock wraps, stepper above the
+   pills, rather than ever letting them overlap on a narrow phone. */
+.wx-review-max-btn {
   position: absolute;
   z-index: 3;
-  top: calc(12px + env(safe-area-inset-top, 0px));
+  top: calc(72px + env(safe-area-inset-top, 0px));
   right: calc(12px + env(safe-area-inset-right, 0px));
+  width: 44px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 0;
+  border-radius: 50%;
   background: rgba(20, 24, 32, 0.78);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   border: 1px solid rgba(255, 255, 255, 0.55);
   box-shadow: 0 0 0 2px rgba(20, 24, 32, 0.25), 0 2px 8px rgba(0, 0, 0, 0.35);
   color: #fff;
-}
-
-/* The floating restore button: round, 44px, and parked just BELOW the site's
-   own header bar (~60px) so it never sits on top of the site's menu icon. */
-.wx-review-restore {
-  top: calc(72px + env(safe-area-inset-top, 0px));
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
   cursor: pointer;
 }
 
-.wx-review-restore:hover,
-.wx-review-restore:focus-visible,
-.wx-review-restore:active {
-  background: rgba(20, 24, 32, 0.95);
+.wx-review-max-btn svg {
+  display: block;
+  width: 22px;
+  height: 22px;
+  flex: none;
 }
 
-.wx-review-restore[hidden] {
-  display: none;
+.wx-review-max-btn:hover,
+.wx-review-max-btn:focus-visible,
+.wx-review-max-btn:active {
+  background: rgba(20, 24, 32, 0.95);
 }
 
 /* Full screen: every bit of chrome goes; the frame fills the drawer. */
@@ -5580,39 +5552,82 @@ div.wx-media-thumb {
 .wx-review-max .wx-review-tabs,
 .wx-review-max .wx-review-pages,
 .wx-review-max .wx-review-lines,
-.wx-review-max .wx-review-stepper,
 .wx-review-max .wx-review-footer,
 .wx-review-max .wx-drawer-body-review > :not(.wx-review) {
   display: none;
 }
 
-.wx-review-max .wx-review-sides {
+.wx-review-dock {
+  position: absolute;
+  z-index: 2;
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
   bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-wrap: wrap-reverse;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.wx-review-dock > * {
+  pointer-events: auto;
+}
+
+.wx-review-stepper {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(20, 24, 32, 0.86);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  box-shadow: var(--wx-shadow);
+  color: #fff;
+  font: 600 0.875rem/1 system-ui, sans-serif;
+}
+
+.wx-review-stepper[hidden] {
+  display: none;
 }
 
 .wx-review-stepper button {
   width: 44px;
-  height: 36px;
-  border: 1px solid var(--wx-border);
-  border-radius: 999px;
-  background: var(--wx-surface);
-  color: var(--wx-ink);
-  font-size: 1.25rem;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #fff;
+  font-size: 1.5rem;
   line-height: 1;
   cursor: pointer;
 }
 
+.wx-review-stepper button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wx-review-stepper button svg {
+  display: block;
+}
+
+.wx-review-stepper button:active {
+  background: rgba(255, 255, 255, 0.2);
+}
+
 .wx-review-step-label {
-  padding: 0 4px;
+  min-width: 44px;
+  text-align: center;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .wx-review-sides {
-  position: absolute;
-  bottom: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
   display: flex;
   padding: 3px;
   border-radius: 999px;
@@ -5623,8 +5638,8 @@ div.wx-media-thumb {
 }
 
 .wx-review-side {
-  min-width: 88px;
-  height: 38px;
+  min-width: 76px;
+  height: 44px;
   border: 0;
   border-radius: 999px;
   background: transparent;
