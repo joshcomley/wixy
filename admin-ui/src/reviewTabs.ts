@@ -62,6 +62,8 @@ export interface ReviewTabsHandle {
   element: HTMLElement;
   /** The tab now showing (tests + the drawer's own height rules). */
   tab(): ReviewTab;
+  /** Full-screen state (always starts false; nothing is remembered). */
+  maximized(): boolean;
 }
 
 export function mountReviewTabs(
@@ -162,21 +164,56 @@ export function mountReviewTabs(
     }
   }
 
+  // -- Full screen (decisions/00220): hides every bit of drawer chrome but one floating
+  // restore button (and the Before | After pills). Pure CSS class toggles — the frames
+  // are never re-rendered, so tab, page, change number and scroll all survive.
+  let maximized = false;
+
+  function onMaxKey(event: KeyboardEvent): void {
+    if (!root.isConnected) {
+      document.removeEventListener("keydown", onMaxKey);
+      return;
+    }
+    if (event.key === "Escape" && maximized) setMaximized(false);
+  }
+
+  function setMaximized(next: boolean): void {
+    maximized = next;
+    root.classList.toggle("is-max", next);
+    root.closest(".wx-drawer")?.classList.toggle("wx-review-max", next);
+    document.removeEventListener("keydown", onMaxKey);
+    if (next) document.addEventListener("keydown", onMaxKey);
+    for (const b of root.querySelectorAll<HTMLElement>(".wx-review-restore")) b.hidden = !next;
+  }
+
+  function restoreButton(): HTMLButtonElement {
+    const b = button("wx-review-restore", "\u2921", "Show menus");
+    b.title = "Show menus";
+    b.hidden = !maximized;
+    b.addEventListener("click", () => setMaximized(false));
+    return b;
+  }
+
   /** The compact "‹ Change 1 of 3 ›" pill; `getFrame` is whichever frame is visible. */
   function stepper(getFrame: () => HTMLIFrameElement | null): {
     element: HTMLElement;
     refresh: () => void;
   } {
     const bar = el("div", "wx-review-stepper"); // its own slim row, never over the page
+    const group = el("span", "wx-review-step-group");
     const prev = button("wx-review-step-prev", "‹", "Previous change");
     const label = el("span", "wx-review-step-label");
     label.setAttribute("aria-live", "polite");
     const next = button("wx-review-step-next", "›", "Next change");
-    bar.append(prev, label, next);
+    group.append(prev, label, next);
+    const maxButton = button("wx-review-max-btn", "\u2922", "Full screen");
+    maxButton.title = "Full screen";
+    maxButton.addEventListener("click", () => setMaximized(true));
+    bar.append(group, maxButton);
     const refresh = (): void => {
       const frame = getFrame();
       const total = frame === null ? 0 : changeEls(frame).length;
-      bar.hidden = total === 0;
+      group.hidden = total === 0;
       if (changeIndex >= total) changeIndex = 0;
       label.textContent = `Change ${changeIndex + 1} of ${total}`;
     };
@@ -190,7 +227,7 @@ export function mountReviewTabs(
     };
     prev.addEventListener("click", () => step(-1));
     next.addEventListener("click", () => step(1));
-    bar.hidden = true;
+    group.hidden = true;
     return { element: bar, refresh };
   }
 
@@ -218,7 +255,7 @@ export function mountReviewTabs(
     const frame = frameFor(page.slug, "marked", false);
     const step = stepper(() => frame);
     onFrameReady(frame, step.refresh);
-    holder.appendChild(frame);
+    holder.append(frame, restoreButton());
     stage.append(step.element, holder);
   }
 
@@ -237,7 +274,7 @@ export function mountReviewTabs(
     onFrameReady(frames.before, step.refresh);
     onFrameReady(frames.after, step.refresh);
     // The frame not showing loads silently; when it is switched to it lands on the same change.
-    holder.append(frames.before, frames.after);
+    holder.append(frames.before, frames.after, restoreButton());
 
     const seg = el("div", "wx-review-sides");
     seg.setAttribute("role", "tablist");
@@ -282,6 +319,7 @@ export function mountReviewTabs(
 
   function render(): void {
     stage.innerHTML = "";
+    if (maximized) setMaximized(false);
     for (const [id, b] of tabButtons) {
       b.classList.toggle("is-active", id === tab);
       b.setAttribute("aria-selected", String(id === tab));
@@ -294,5 +332,5 @@ export function mountReviewTabs(
   }
 
   render();
-  return { element: root, tab: () => tab };
+  return { element: root, tab: () => tab, maximized: () => maximized };
 }

@@ -171,7 +171,7 @@ describe("change stepper", () => {
     const { element } = mountReviewTabs(PREVIEW, review(), memoryStorage());
     const frame = element.querySelector("iframe")!;
     const els = loadFrame(frame, 3);
-    const stepper = element.querySelector<HTMLElement>(".wx-review-stepper")!;
+    const stepper = element.querySelector<HTMLElement>(".wx-review-step-group")!;
     expect(stepper.hidden).toBe(false);
     expect(text(element.querySelector(".wx-review-step-label"))).toBe("Change 1 of 3");
     expect(els[0]!.scrollIntoView).toHaveBeenCalled(); // auto-scroll to change 1
@@ -189,7 +189,7 @@ describe("change stepper", () => {
   it("is hidden when the frame has no changes", () => {
     const { element } = mountReviewTabs(PREVIEW, review(), memoryStorage());
     loadFrame(element.querySelector("iframe")!, 0);
-    expect(element.querySelector<HTMLElement>(".wx-review-stepper")?.hidden).toBe(true);
+    expect(element.querySelector<HTMLElement>(".wx-review-step-group")?.hidden).toBe(true);
   });
 });
 
@@ -226,5 +226,103 @@ describe("Before / After", () => {
     element.querySelector<HTMLButtonElement>('.wx-review-side[data-side="before"]')!.click();
     expect(beforeEls[1]!.scrollIntoView).toHaveBeenCalled();
     expect(text(element.querySelector(".wx-review-step-label"))).toBe("Change 2 of 3");
+  });
+});
+
+describe("full screen", () => {
+  const drawer = (): { drawer: HTMLElement; mount: (s?: Storage) => ReturnType<typeof mountReviewTabs> } => {
+    const d = document.createElement("div");
+    d.className = "wx-drawer";
+    document.body.appendChild(d);
+    return {
+      drawer: d,
+      mount: (storage = memoryStorage()) => {
+        const handle = mountReviewTabs(PREVIEW, review(), storage);
+        d.appendChild(handle.element);
+        return handle;
+      },
+    };
+  };
+
+  it("starts normal, with a Full screen button and a hidden restore button", () => {
+    const { mount } = drawer();
+    const h = mount();
+    expect(h.maximized()).toBe(false);
+    expect(h.element.querySelector(".wx-review-max-btn")?.getAttribute("aria-label")).toBe("Full screen");
+    expect(h.element.querySelector<HTMLElement>(".wx-review-restore")?.hidden).toBe(true);
+  });
+
+  it("maximizes via the drawer class and restores with the floating button", () => {
+    const { drawer: d, mount } = drawer();
+    const h = mount();
+    h.element.querySelector<HTMLButtonElement>(".wx-review-max-btn")!.click();
+    expect(h.maximized()).toBe(true);
+    expect(d.classList.contains("wx-review-max")).toBe(true);
+    const restore = h.element.querySelector<HTMLButtonElement>(".wx-review-restore")!;
+    expect(restore.hidden).toBe(false);
+    expect(restore.getAttribute("aria-label")).toBe("Show menus");
+    restore.click();
+    expect(h.maximized()).toBe(false);
+    expect(d.classList.contains("wx-review-max")).toBe(false);
+    expect(restore.hidden).toBe(true);
+  });
+
+  it("Escape restores; and only while maximized", () => {
+    const { drawer: d, mount } = drawer();
+    const h = mount();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(h.maximized()).toBe(false);
+    h.element.querySelector<HTMLButtonElement>(".wx-review-max-btn")!.click();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(h.maximized()).toBe(false);
+    expect(d.classList.contains("wx-review-max")).toBe(false);
+  });
+
+  it("keeps tab, page, change number and the very same frame across maximize/restore", () => {
+    const { mount } = drawer();
+    const two = review({
+      pages: [
+        { slug: "about", title: "About", count: 2, notes: 0 },
+        { slug: "skin-boosters", title: "Skin Boosters", count: 3, notes: 0 },
+      ],
+    });
+    const d2 = document.createElement("div");
+    d2.className = "wx-drawer";
+    document.body.appendChild(d2);
+    const h = mountReviewTabs(PREVIEW, two, memoryStorage());
+    d2.appendChild(h.element);
+    h.element.querySelectorAll<HTMLButtonElement>(".wx-review-chip")[1]!.click();
+    const frame = h.element.querySelector("iframe")!;
+    const els = loadFrame(frame, 3);
+    h.element.querySelector<HTMLButtonElement>(".wx-review-step-next")!.click();
+    const label = (): string => text(h.element.querySelector(".wx-review-step-label"));
+    expect(label()).toBe("Change 2 of 3");
+
+    h.element.querySelector<HTMLButtonElement>(".wx-review-max-btn")!.click();
+    h.element.querySelector<HTMLButtonElement>(".wx-review-restore")!.click();
+
+    expect(h.element.querySelector("iframe")).toBe(frame); // not reloaded: scroll survives
+    expect(frame.getAttribute("src")).toBe("/admin/review/skin-boosters.html?side=marked");
+    expect(label()).toBe("Change 2 of 3");
+    expect(h.tab()).toBe("changes");
+    expect(els[1]!.classList.contains("wx-pulse")).toBe(true);
+  });
+
+  it("Before / After keeps its pills in the tree while maximized and the side survives", () => {
+    const { mount } = drawer();
+    const h = mount(memoryStorage({ [REVIEW_TAB_STORAGE_KEY]: "before-after" }));
+    h.element.querySelector<HTMLButtonElement>('.wx-review-side[data-side="before"]')!.click();
+    h.element.querySelector<HTMLButtonElement>(".wx-review-max-btn")!.click();
+    expect(h.element.querySelectorAll(".wx-review-side")).toHaveLength(2);
+    h.element.querySelector<HTMLButtonElement>(".wx-review-restore")!.click();
+    expect(h.element.querySelector(".wx-review-side.is-active")?.textContent).toBe("Before");
+  });
+
+  it("is never remembered: a new mount starts normal", () => {
+    const storage = memoryStorage();
+    const { mount } = drawer();
+    mount(storage).element.querySelector<HTMLButtonElement>(".wx-review-max-btn")!.click();
+    expect(mount(storage).maximized()).toBe(false);
+    expect([...Array(storage.length).keys()].map((i) => storage.key(i))).toEqual([]);
   });
 });

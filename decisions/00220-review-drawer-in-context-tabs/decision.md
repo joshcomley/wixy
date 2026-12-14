@@ -39,6 +39,18 @@ page, a plain before/after of the page, and the 00219 list as a third view.
   `review_marks.py` and `diffView.ts` (so "Meet Purdi" -> "Meet Purdi, your nurse" highlights only
   ", your nurse"). Capped at 500 tokens a side.
 
+## Full screen (round 3)
+
+Changes and Before / After carry a Full screen button (the right end of the stepper row). It
+adds `wx-review-max` to the `.wx-drawer` (and `is-max` on the review root), which CSS-hides all
+chrome: drawer title bar, tab row, page chips, note line, stepper row and the Message/Publish
+footer; the drawer goes full viewport width and the frame fills the height. The only chrome left
+is one floating round "Show menus" button (44px, top-right, safe-area aware, about 55% opaque,
+full on hover/focus/touch) and, in Before / After, the Before | After pills (about 60% opaque).
+The stepper does NOT collapse into the floating control: simple wins. Nothing is re-rendered, so
+tab, page, change number and scroll survive; Escape also restores; closing the drawer removes it;
+the state is never stored, so every open starts normal.
+
 ## Limits
 
 Removed list items are not drawn struck in the page (the list is outlined and points to List);
