@@ -1727,6 +1727,30 @@ class TestPostPublishPreflightValidate:
         assert response.status_code == 200
 
 
+class TestPublishPreviewLabels:
+    """decisions/00219: the preview payload carries human titles + labels, and an
+    empty string is a legal value for a text field (a note marked as done)."""
+
+    def test_entries_carry_a_label_and_groups_a_title(
+        self, storage_root: Path, wixy_repo_root: Path
+    ) -> None:
+        app = create_app(storage_root=storage_root, wixy_repo_root=wixy_repo_root)
+        with TestClient(app) as client:
+            client.patch(
+                "/api/admin/draft",
+                json={
+                    "expectedRev": _current_rev(client),
+                    "ops": [{"file": "index", "path": "hero.title", "value": ""}],
+                },
+            )
+            preview = client.get("/api/admin/publish/preview").json()
+        entry = preview["changes"]["index"][0]
+        assert entry["key"] == "hero.title"
+        assert entry["new"] == ""
+        assert entry["label"] == "Main heading"
+        assert preview["titles"]["index"] == "Home"
+
+
 class TestPublishStream:
     def test_with_no_job_emits_a_null_stage_event_and_closes(
         self, storage_root: Path, wixy_repo_root: Path
@@ -1869,8 +1893,17 @@ class TestGetPublishVersionDiff:
         body = response.json()
         assert body["version"] == 2
         assert body["of"] == 1
+        assert body["titles"] == {"index": "Home"}
         assert body["changes"] == {
-            "index": [{"key": "hero.title", "kind": "text", "old": "V1", "new": "V2"}]
+            "index": [
+                {
+                    "key": "hero.title",
+                    "kind": "text",
+                    "old": "V1",
+                    "new": "V2",
+                    "label": "Main heading",
+                }
+            ]
         }
 
     def test_unknown_version_is_a_404(self, storage_root: Path, wixy_repo_root: Path) -> None:
@@ -1929,7 +1962,13 @@ class TestGetPublishPreview:
         body = response.json()
         entries = body["changes"]["index"]
         assert entries == [
-            {"key": "hero.title", "kind": "text", "old": "Original Title", "new": "New Title"}
+            {
+                "key": "hero.title",
+                "kind": "text",
+                "old": "Original Title",
+                "new": "New Title",
+                "label": "Main heading",
+            }
         ]
         assert body["validate"] == {"ok": True, "errors": []}
 
@@ -1948,7 +1987,13 @@ class TestGetPublishPreview:
             response = client.get("/api/admin/publish/preview")
         body = response.json()
         assert body["changes"]["theme"] == [
-            {"key": "colors.cream", "kind": "theme", "old": "#F1E8D9", "new": "#FFFFFF"}
+            {
+                "key": "colors.cream",
+                "kind": "theme",
+                "old": "#F1E8D9",
+                "new": "#FFFFFF",
+                "label": "Colour: Cream",
+            }
         ]
 
     def test_a_global_list_op_reports_kind_list(
@@ -1987,6 +2032,7 @@ class TestGetPublishPreview:
         assert response.status_code == 200
         assert response.json() == {
             "changes": {},
+            "titles": {},
             "mediaChanges": {"replaced": [], "deleted": []},
             "opCount": 0,
             "validate": {"ok": True, "errors": []},

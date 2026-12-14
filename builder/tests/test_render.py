@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup, Tag
 from PIL import Image
 
 from builder.jsontypes import JsonObject
-from builder.render import SiteSource, render_page
+from builder.render import SiteSource, mark_preview_only, render_page
 from builder.templates import apply_head
 
 
@@ -416,3 +416,32 @@ class TestPreviewOnlyClasses:
         before = render_page(mini_site_source, "index", mode="publish")
         after = render_page(self._source(mini_site_source, ()), "index", mode="publish")
         assert before == after
+
+    def test_preview_tags_preview_only_elements(self, mini_site_source: SiteSource) -> None:
+        source = self._source(mini_site_source, ("hero",))
+        html = render_page(source, "index", mode="preview")
+        els = BeautifulSoup(html, "html5lib").find_all(attrs={"data-wx-preview-only": "1"})
+        assert len(els) == 1
+        assert "hero" in els[0].get("class", [])
+        # It has text, so it is not hidden.
+        assert not els[0].has_attr("data-wx-hidden")
+
+    def test_publish_never_carries_the_preview_marker(self, mini_site_source: SiteSource) -> None:
+        source = self._source(mini_site_source, ("hero",))
+        assert "data-wx-preview-only" not in render_page(source, "index", mode="publish")
+
+    def test_unconfigured_preview_has_no_marker(self, mini_site_source: SiteSource) -> None:
+        assert "data-wx-preview-only" not in render_page(mini_site_source, "index", mode="preview")
+
+    def test_cleared_note_is_hidden_in_preview(self) -> None:
+        soup = BeautifulSoup(
+            '<body><div class="draft-flag" data-wx="a"></div>'
+            '<div class="draft-flag" data-wx="b">  </div>'
+            '<div class="draft-flag" data-wx="c">Please review</div></body>',
+            "html.parser",
+        )
+        assert soup.body is not None
+        mark_preview_only(soup.body, ("draft-flag",))
+        flags = soup.find_all(class_="draft-flag")
+        assert [f.has_attr("data-wx-hidden") for f in flags] == [True, True, False]
+        assert all(f["data-wx-preview-only"] == "1" for f in flags)

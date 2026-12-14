@@ -48,6 +48,7 @@ from wixy_server.checkout import (
     current_sha,
     ensure_checkout,
 )
+from wixy_server.diff_labels import DiffLabeler
 from wixy_server.draft_repair import RepairResult, run_repair
 from wixy_server.draft_sanitize import sanitize_set_ops
 from wixy_server.draft_validate import (
@@ -1022,6 +1023,7 @@ def _build_publish_preview(
     old_source = build_site_source(project, paths.repo)
     merged = merge_overlay(old_source, overlay)
     kinds = binding_kind_lookup(merged)
+    labeler = DiffLabeler.build(merged)
 
     changes: dict[str, list[JsonValue]] = {}
     for key in sorted(overlay.ops):
@@ -1032,7 +1034,7 @@ def _build_publish_preview(
         _, old_value = dotted_get(container_for(old_source, file_key), dotted_path)
         kind = "theme" if file_key == "theme" else kinds.get(file_key, {}).get(dotted_path, "text")
         entry: JsonObject = {"key": dotted_path, "kind": kind, "old": old_value, "new": op.value}
-        changes.setdefault(file_key, []).append(entry)
+        changes.setdefault(file_key, []).append(labeler.annotate(file_key, entry))
 
     validate_result = validate_merged_for_publish(merged, paths)
 
@@ -1058,6 +1060,7 @@ def _build_publish_preview(
         "changes": {
             file_key: [entry for entry in entries] for file_key, entries in changes.items()
         },
+        "titles": labeler.titles_payload(list(changes)),
         "mediaChanges": cast(JsonObject, media_changes),
         # Total staged draft changes — content ops + staged page adds/deletes
         # (a staged page deletion produces no `changes` entries, so the review

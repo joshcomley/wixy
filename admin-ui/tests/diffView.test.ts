@@ -91,3 +91,163 @@ describe("renderDiffGroups — list entries", () => {
     expect(values).toEqual(["Old", "New"]);
   });
 });
+
+// -- Readable layout (decisions/00219) -----------------------------------------------------
+
+describe("renderDiffGroups — readable rows", () => {
+  const text = (el: Element | null | undefined): string => el?.textContent?.trim() ?? "";
+
+  it("uses the page's human title as the group heading", () => {
+    const el = renderDiffGroups(
+      { "skin-boosters": [{ key: "intro.title", kind: "text", old: "A", new: "B" }] },
+      { emptyText: "none", titles: { "skin-boosters": "Skin Boosters" } },
+    );
+    expect(text(el.querySelector(".wx-diff-group h4"))).toBe("Skin Boosters");
+  });
+
+  it("falls back to a de-slugged heading, and Whole site for _global", () => {
+    const el = renderDiffGroups(
+      {
+        "skin-boosters": [{ key: "a", kind: "text", old: "x", new: "y" }],
+        _global: [{ key: "b", kind: "text", old: "x", new: "y" }],
+      },
+      { emptyText: "none" },
+    );
+    expect([...el.querySelectorAll("h4")].map((h) => h.textContent)).toEqual([
+      "Skin Boosters",
+      "Whole site",
+    ]);
+  });
+
+  it("shows the server label and hint instead of the raw key", () => {
+    const el = renderDiffGroups(
+      {
+        index: [
+          {
+            key: "intro.body1",
+            kind: "text",
+            old: "A",
+            new: "B",
+            label: "Paragraph 1",
+            hint: "Section “Quality from within”",
+          },
+        ],
+      },
+      { emptyText: "none" },
+    );
+    expect(text(el.querySelector(".wx-diff-key"))).toBe("Paragraph 1");
+    expect(text(el.querySelector(".wx-diff-hint"))).toBe("Section “Quality from within”");
+    expect(el.textContent).not.toContain("intro.body1");
+  });
+
+  it("falls back to a de-camel-cased key with no label", () => {
+    const el = renderDiffGroups(
+      { index: [{ key: "pageHero.draftFlag", kind: "text", old: "A", new: "B" }] },
+      { emptyText: "none" },
+    );
+    expect(text(el.querySelector(".wx-diff-key"))).toBe("Draft flag");
+  });
+
+  it("stacks a Before block then an After block", () => {
+    const el = renderDiffGroups(
+      { index: [{ key: "a.b", kind: "text", old: "Old words", new: "New words" }] },
+      { emptyText: "none" },
+    );
+    const sides = [...el.querySelectorAll(".wx-diff-side")];
+    expect(sides.map((s) => text(s.querySelector(".wx-diff-side-title")))).toEqual([
+      "Before",
+      "After",
+    ]);
+    expect(el.querySelector(".wx-diff-pair")?.children).toHaveLength(2);
+  });
+
+  it("highlights removed and added words", () => {
+    const el = renderDiffGroups(
+      {
+        index: [
+          { key: "a.b", kind: "text", old: "Deep hydration glow", new: "Deep hydration and glow" },
+        ],
+      },
+      { emptyText: "none" },
+    );
+    expect([...el.querySelectorAll("del.wx-diff-removed")].map((n) => n.textContent)).toEqual([]);
+    expect(text(el.querySelector("ins.wx-diff-added"))).toBe("and");
+    const values = [...el.querySelectorAll(".wx-diff-value")].map((v) => v.textContent);
+    expect(values).toEqual(["Deep hydration glow", "Deep hydration and glow"]);
+
+    const swapped = renderDiffGroups(
+      { index: [{ key: "a.b", kind: "text", old: "New treatment page", new: "Skin Boosters page" }] },
+      { emptyText: "none" },
+    );
+    expect(text(swapped.querySelector("del.wx-diff-removed"))).toBe("New treatment");
+    expect(text(swapped.querySelector("ins.wx-diff-added"))).toBe("Skin Boosters");
+  });
+
+  it("shows plain text when the two sides share no words", () => {
+    const el = renderDiffGroups(
+      { index: [{ key: "a.b", kind: "text", old: "Alpha", new: "Beta" }] },
+      { emptyText: "none" },
+    );
+    expect(el.querySelector(".wx-diff-added, .wx-diff-removed")).toBeNull();
+  });
+
+  it("reads 'Marked as done' for a cleared owner note", () => {
+    const el = renderDiffGroups(
+      {
+        "skin-boosters": [
+          {
+            key: "draftFlag",
+            kind: "text",
+            old: "New treatment page — Purdi to review",
+            new: "",
+            label: "Note for you (never shown on your website)",
+            previewOnly: true,
+          },
+        ],
+      },
+      { emptyText: "none" },
+    );
+    expect(text(el.querySelector(".wx-diff-done"))).toBe("Marked as done");
+    expect(el.querySelector(".wx-diff-pair")).toBeNull();
+    expect(text(el.querySelector(".wx-diff-key"))).toBe("Note for you (never shown on your website)");
+  });
+
+  it("keeps a retyped owner note clearly labelled as a note", () => {
+    const el = renderDiffGroups(
+      {
+        "skin-boosters": [
+          {
+            key: "draftFlag",
+            kind: "text",
+            old: "New treatment page",
+            new: "Skin Boosters",
+            label: "Note for you (never shown on your website)",
+            previewOnly: true,
+          },
+        ],
+      },
+      { emptyText: "none" },
+    );
+    expect(el.querySelector(".wx-diff-row-note")).not.toBeNull();
+    expect(text(el.querySelector(".wx-diff-note-hint"))).toContain("not text for your website");
+    expect(el.querySelector(".wx-diff-pair")).not.toBeNull();
+  });
+
+  it("shows images as thumbnails inside Before/After", () => {
+    const el = renderDiffGroups(
+      {
+        index: [
+          {
+            key: "hero.bg",
+            kind: "bg",
+            old: { src: "images/a.jpg", alt: "" },
+            new: { src: "images/b.jpg", alt: "" },
+            label: "Background picture",
+          },
+        ],
+      },
+      { emptyText: "none" },
+    );
+    expect(el.querySelectorAll(".wx-diff-side img.wx-diff-thumb")).toHaveLength(2);
+  });
+});

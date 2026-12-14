@@ -304,7 +304,11 @@ and for pages that no longer exist); `diffView.ts` (the shared old→new diff re
 review drawer and the history Changes view use — one component, one `.wx-diff-*` CSS block;
 whole-array `list` entries render as per-item human lines — "Wednesday: value: Closed → By
 phone enquiry", "Added: …", "Removed: …", capped at 10 + "…and N more" — never a raw JSON
-dump, decisions/00081); `mediaPanel.ts` + `mediaDialog.ts` (library + picker);
+dump, decisions/00081). Plain rows are stacked cards (decisions/00219): the server's `label` +
+`hint` (else the de-camel-cased key), a "Before" and an "After" block with word-level
+removed/added highlighting (`wordDiff`), group headings from the payload's `titles` (page's own
+name; `_global` = "Whole site"), and `previewOnly` owner notes shown as "Marked as done" when
+cleared or an amber "Note for you" card; `mediaPanel.ts` + `mediaDialog.ts` (library + picker);
 `chatPanel.ts` + `markdown.ts` (see [ai-chat.md](ai-chat.md)); `themePanel.ts` + `themeVars.ts`
 + `googleFonts.ts` + `googleFontsCatalog.ts` (site-theme editing with live preview);
 `contactPanel.ts` + `mapPicker.ts` + `mapPickerModel.ts` (the Contact main tab + its map
@@ -631,7 +635,11 @@ openAligner`); the real drag→bake→publish journey is e2e in
 `overlay.ts` (coordinator: hover chrome, popover routing, op emission, list toolbar, `data-wx
 -if` eye toggle, `mediaRequest`, shell handshake, browse-mode gating (decisions/00091) — a
 `browseMode` flag mirrored from `init`/`setBrowseMode` that short-circuits hover chrome,
-click-to-edit, and the eye toggle in favor of plain navigation); `messaging.ts` (origin-checked postMessage);
+click-to-edit, and the eye toggle in favor of plain navigation); **owner notes** (decisions/00219):
+for every `[data-wx-preview-only]` element it inserts a sibling `.wx-note-bar` ("Note for you —
+never shown on your website" + a 44px **Mark as done**; hidden in browse mode), and Mark as done
+sends the ordinary text `op` with `""` through `commitEdit` then sets `data-wx-hidden` (cleared
+text hides the note the same way; `.wx-note-bar` is in `OVERLAY_CHROME_SELECTOR`); `messaging.ts` (origin-checked postMessage);
 `opTargeting.ts` (`{file, path}` targeting; encodes "no dotted path indexes an array");
 `contentModel.ts` (reads current values back out of the live DOM — the overlay never receives
 content values, only shapes; text reads are chrome-stripped and demoted to markdown source,

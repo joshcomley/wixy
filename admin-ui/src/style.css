@@ -1191,37 +1191,111 @@ html, body {
 }
 
 .wx-diff-group h4 {
-  margin: 0 0 6px;
-  font-size: 0.8125rem;
-  text-transform: capitalize;
+  margin: 0 0 8px;
+  font-size: 1rem;
 }
 
+/* A change is a stacked, full-width card (decisions/00219): label, then the
+   Before block, then the After block — readable at 360px, never three squashed
+   columns. */
 .wx-diff-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.75rem;
-  padding: 4px 0;
+  padding: 10px 0;
   border-bottom: 1px solid var(--wx-border);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.wx-diff-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: 6px;
 }
 
 .wx-diff-key {
-  flex: none;
-  width: 120px;
-  color: var(--wx-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 600;
+  color: var(--wx-ink);
 }
 
-.wx-diff-arrow {
-  flex: none;
+.wx-diff-hint {
   color: var(--wx-muted);
+  font-size: 0.75rem;
+}
+
+.wx-diff-pair {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wx-diff-side {
+  padding: 8px 10px;
+  border-radius: var(--wx-radius);
+  border: 1px solid var(--wx-border);
+  background: var(--wx-canvas);
+}
+
+.wx-diff-after {
+  border-color: #9ccfae;
+  background: #f1faf4;
+}
+
+.wx-diff-side-title {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--wx-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .wx-diff-value {
-  flex: 1;
+  display: block;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.wx-diff-nothing {
+  color: var(--wx-muted);
+  font-style: italic;
+}
+
+.wx-diff-removed {
+  background: #fde2e2;
+  color: #8a1c1c;
+  text-decoration: line-through;
+}
+
+.wx-diff-added {
+  background: #cdeed8;
+  color: #0f5a2a;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.wx-diff-row-note .wx-diff-key {
+  color: #7a4f00;
+}
+
+.wx-diff-row-note .wx-diff-side {
+  background: #fff8e6;
+  border-color: #e3b341;
+}
+
+.wx-diff-done {
+  padding: 8px 10px;
+  border-radius: var(--wx-radius);
+  background: #f1faf4;
+  border: 1px solid #9ccfae;
+  color: #0f5a2a;
+  font-weight: 600;
+}
+
+.wx-diff-note-hint {
+  margin-top: 6px;
+  color: var(--wx-muted);
+  font-size: 0.75rem;
 }
 
 /* Whole-array (list) ops render as per-item human lines rather than an
@@ -1231,11 +1305,6 @@ html, body {
   display: block;
 }
 
-.wx-diff-row-list .wx-diff-key {
-  display: block;
-  width: auto;
-  margin-bottom: 2px;
-}
 
 .wx-diff-list-lines {
   display: flex;
@@ -1259,9 +1328,9 @@ html, body {
 }
 
 .wx-diff-thumb {
-  flex: 1;
-  max-width: 64px;
-  max-height: 48px;
+  display: block;
+  max-width: 100%;
+  max-height: 120px;
   object-fit: cover;
   border-radius: var(--wx-radius);
   border: 1px solid var(--wx-border);
@@ -4995,8 +5064,17 @@ div.wx-media-thumb {
      flowing after, the Reinstate chip at the row's end — never a horizontal
      squeeze. */
   .wx-history-diff .wx-diff-row {
+    display: flex;
     flex-wrap: wrap;
-    row-gap: 2px;
+    align-items: flex-start;
+    gap: 2px 8px;
+  }
+
+  .wx-history-diff .wx-diff-head,
+  .wx-history-diff .wx-diff-pair,
+  .wx-history-diff .wx-diff-done,
+  .wx-history-diff .wx-diff-note-hint {
+    flex: 1 1 100%;
   }
 
   .wx-history-confirm span {

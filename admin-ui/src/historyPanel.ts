@@ -240,6 +240,7 @@ export function mountHistoryPanel(deps: HistoryPanelDeps): HistoryPanel {
         holder.appendChild(
           renderDiffGroups(diff.changes, {
             emptyText: "No content changes.",
+            titles: diff.titles,
             renderRowAction: (fileKey, change) => makeReinstateAction(state, fileKey, change),
           }),
         );

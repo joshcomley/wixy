@@ -1402,4 +1402,54 @@ describe("initOverlay", () => {
       teardown();
     });
   });
+
+  describe("owner notes (data-wx-preview-only)", () => {
+    const NOTE = `<div class="draft-flag" data-wx="draftFlag" data-wx-preview-only="1">Please review</div>`;
+
+    it("puts a visible label and a Mark as done button just before each note", () => {
+      root.innerHTML = `<section>${NOTE}<p data-wx="intro.body">hi</p></section>`;
+      const { teardown } = initFor("skin-boosters", { page: "skin-boosters", fields: [] });
+
+      const note = root.querySelector("[data-wx-preview-only]") as HTMLElement;
+      const bar = note.previousElementSibling as HTMLElement;
+      expect(bar.className).toBe("wx-note-bar");
+      expect(bar.querySelector(".wx-note-label")?.textContent).toBe(
+        "Note for you \u2014 never shown on your website",
+      );
+      expect(bar.querySelector("button")?.textContent).toBe("Mark as done");
+      // Ordinary text gets no bar.
+      expect(root.querySelectorAll(".wx-note-bar")).toHaveLength(1);
+      teardown();
+    });
+
+    it("Mark as done sends the same text op as an inline edit, with an empty value, and hides the note", () => {
+      root.innerHTML = `<section>${NOTE}</section>`;
+      const { sent, teardown } = initFor("skin-boosters", { page: "skin-boosters", fields: [] });
+      const note = root.querySelector("[data-wx-preview-only]") as HTMLElement;
+
+      (root.querySelector(".wx-note-done") as HTMLElement).click();
+
+      expect(sent.filter((m) => m.type === "op")).toEqual([
+        { wx: 1, type: "op", file: "skin-boosters", path: "draftFlag", value: "" },
+      ]);
+      expect(note.hasAttribute("data-wx-hidden")).toBe(true);
+      expect(note.textContent).toBe("");
+      expect((root.querySelector(".wx-note-bar") as HTMLElement).hidden).toBe(true);
+      teardown();
+    });
+
+    it("a note that is already cleared starts hidden, bar included", () => {
+      root.innerHTML = `<section><div data-wx="draftFlag" data-wx-preview-only="1" data-wx-hidden="1"></div></section>`;
+      const { teardown } = initFor("skin-boosters", { page: "skin-boosters", fields: [] });
+      expect((root.querySelector(".wx-note-bar") as HTMLElement).hidden).toBe(true);
+      teardown();
+    });
+
+    it("teardown removes the bars", () => {
+      root.innerHTML = `<section>${NOTE}</section>`;
+      const { teardown } = initFor("skin-boosters", { page: "skin-boosters", fields: [] });
+      teardown();
+      expect(root.querySelector(".wx-note-bar")).toBeNull();
+    });
+  });
 });

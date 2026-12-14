@@ -247,7 +247,7 @@ describe("mountPublishDrawer — reviewable state", () => {
     expect(groups).toHaveLength(2);
     const rows = drawer.element.querySelectorAll(".wx-diff-row");
     expect(rows).toHaveLength(2);
-    expect(drawer.element.querySelector(".wx-diff-key")?.textContent).toBe("hero.title");
+    expect(drawer.element.querySelector(".wx-diff-key")?.textContent).toBe("Title");
   });
 
   it("renders an image thumbnail for img/bg kind entries instead of raw JSON", async () => {

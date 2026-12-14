@@ -1,0 +1,1 @@
+Owner notes can be marked done, and Review & publish reads in plain English

@@ -368,7 +368,10 @@ export function mountPublishDrawer(deps: PublishDrawerDeps): PublishDrawer {
     if (mediaEl !== null) body.appendChild(mediaEl);
 
     body.appendChild(
-      renderDiffGroups(preview.changes, { emptyText: "No content edits to review." }),
+      renderDiffGroups(preview.changes, {
+        emptyText: "No content edits to review.",
+        titles: preview.titles,
+      }),
     );
 
     const messageRow = document.createElement("label");

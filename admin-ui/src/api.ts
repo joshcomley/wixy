@@ -228,6 +228,13 @@ export interface PublishDiffEntry {
   kind: string;
   old: JsonValue;
   new: JsonValue;
+  /** Human wording from the server (decisions/00219): "Paragraph 2", "Button
+   * text"… Absent on an older server — the UI de-camel-cases `key` instead. */
+  label?: string;
+  /** Where on the page it sits ("Section “Quality from within”"). */
+  hint?: string;
+  /** An owner note (a `previewOnlyClasses` element) — never website text. */
+  previewOnly?: boolean;
 }
 
 export interface ValidateError {
@@ -241,6 +248,8 @@ export interface PublishPreview {
   /** Keyed by page slug, `"_global"`, or `"theme"` — same grouping the ledger's
    * own `changed` summary uses. */
   changes: Record<string, PublishDiffEntry[]>;
+  /** `{file_key: "Skin Boosters"}` — each group's human name (decisions/00219). */
+  titles?: Record<string, string>;
   /** Staged media changes (decisions/00080): filenames with a replacement or
    * deletion pending at this publish. */
   mediaChanges: { replaced: string[]; deleted: string[] };
@@ -302,6 +311,7 @@ export interface VersionDiff {
   version: number;
   of: number | null;
   changes: Record<string, PublishDiffEntry[]>;
+  titles?: Record<string, string>;
 }
 
 export type RestoreOutcome =

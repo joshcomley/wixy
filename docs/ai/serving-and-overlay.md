@@ -176,6 +176,15 @@ to `images/<name>` ([publish-pipeline.md](publish-pipeline.md)).
 
 ## First-serve bootstrap (`bootstrap.py`)
 
+## Owner notes in preview (`previewOnlyClasses`, decisions/00218 + 00219)
+
+Publish removes every element carrying a `previewOnlyClasses` class (`strip_preview_only`).
+Preview keeps them and (`mark_preview_only`) tags each `data-wx-preview-only="1"`, adding
+`data-wx-hidden="1"` when its text is empty after bindings. The overlay's `.wx-note-bar` label +
+**Mark as done** hang off that attribute, and editor CSS hides `[data-wx-preview-only]
+[data-wx-hidden]` outright (display:none) — unlike a `data-wx-if` section, which only dims.
+Marking done = the normal text `op` with value `""`.
+
 `bootstrap_if_needed` is the server's own "publish zero" so `ca.cinnamons.uk` serves the site
 from first startup, before any human Publish. Idempotent: a no-op once `live.json` exists, or
 if the checkout isn't ready / has no pages yet (it silently returns `False` rather than

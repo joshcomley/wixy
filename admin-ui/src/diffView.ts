@@ -12,11 +12,20 @@
 // string value) and the fields that changed — "Wednesday: value: By phone
 // enquiry → Closed" — with added/removed items summarised on one line each.
 
+// Readable layout (decisions/00219): each change is a stacked, full-width card — a
+// human label (the server's `label`/`hint`, else the de-camel-cased key), then a
+// "Before" block and an "After" block with the removed/added WORDS highlighted. An
+// owner note (`previewOnly`) reads "Marked as done" when cleared and is always
+// labelled as a note, never as website text.
+
 import type { PublishDiffEntry } from "./api";
 
 export interface DiffGroupsOptions {
   /** Shown (as `.wx-diff-empty`) when there are no changes at all. */
   emptyText: string;
+  /** `{file_key: "Skin Boosters"}` from the server's `titles` — a group heading
+   * shows the page's own name; absent keys fall back to a de-slugged file key. */
+  titles?: Record<string, string> | undefined;
   /** Optional trailing action per change row (the history panel's Reinstate
    * button); return `null` for rows that should get none. */
   renderRowAction?: (fileKey: string, entry: PublishDiffEntry) => HTMLElement | null;
@@ -129,7 +138,89 @@ function diffLists(oldValue: unknown[], newValue: unknown[]): Array<{ label: str
   return changes;
 }
 
-function renderDiffValue(kind: string, value: unknown): HTMLElement {
+interface Segment {
+  text: string;
+  changed: boolean;
+}
+
+/** Beyond this many words per side the O(n·m) alignment is skipped (the plain text
+ * shows with no highlighting rather than freezing a phone on a huge paragraph). */
+const MAX_DIFF_WORDS = 500;
+
+function tokenize(text: string): string[] {
+  // A word with the whitespace around it, so a changed run highlights as one block
+  // ("New treatment") rather than word, gap, word.
+  return text.match(/\s*\S+\s*/g) ?? [];
+}
+
+function pushSegment(out: Segment[], text: string, changed: boolean): void {
+  const last = out[out.length - 1];
+  if (last !== undefined && last.changed === changed) last.text += text;
+  else out.push({ text, changed });
+}
+
+/** Word-level before/after highlighting: longest-common-subsequence over words
+ * (compared without their surrounding whitespace). Returns
+ * `null` when there is nothing useful to highlight (no shared words at all, or too
+ * big) so the caller shows plain text. */
+export function wordDiff(
+  before: string,
+  after: string,
+): { before: Segment[]; after: Segment[] } | null {
+  const a = tokenize(before);
+  const b = tokenize(after);
+  if (a.length === 0 || b.length === 0) return null;
+  if (a.length > MAX_DIFF_WORDS || b.length > MAX_DIFF_WORDS) return null;
+  const width = b.length + 1;
+  const table = new Uint16Array((a.length + 1) * width);
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    for (let j = b.length - 1; j >= 0; j -= 1) {
+      table[i * width + j] =
+        (a[i] ?? "").trim() === (b[j] ?? "").trim()
+          ? (table[(i + 1) * width + j + 1] ?? 0) + 1
+          : Math.max(table[(i + 1) * width + j] ?? 0, table[i * width + j + 1] ?? 0);
+    }
+  }
+  const outBefore: Segment[] = [];
+  const outAfter: Segment[] = [];
+  let shared = 0;
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const left = a[i] ?? "";
+    const right = b[j] ?? "";
+    if (left.trim() === right.trim()) {
+      pushSegment(outBefore, left, false);
+      pushSegment(outAfter, right, false);
+      if (left.trim() !== "") shared += 1;
+      i += 1;
+      j += 1;
+    } else if ((table[(i + 1) * width + j] ?? 0) >= (table[i * width + j + 1] ?? 0)) {
+      pushSegment(outBefore, left, true);
+      i += 1;
+    } else {
+      pushSegment(outAfter, right, true);
+      j += 1;
+    }
+  }
+  for (; i < a.length; i += 1) pushSegment(outBefore, a[i] ?? "", true);
+  for (; j < b.length; j += 1) pushSegment(outAfter, b[j] ?? "", true);
+  return shared === 0 ? null : { before: outBefore, after: outAfter };
+}
+
+function valueText(kind: string, value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  if (kind === "list") return `${Array.isArray(value) ? value.length : 0} item(s)`;
+  return JSON.stringify(value);
+}
+
+function renderDiffValue(
+  kind: string,
+  value: unknown,
+  segments: Segment[] | null,
+  highlightClass: string,
+): HTMLElement {
   if (isImageKind(kind) && value !== null && typeof value === "object") {
     const src = (value as Record<string, unknown>)["src"];
     if (typeof src === "string" && src.length > 0) {
@@ -142,15 +233,114 @@ function renderDiffValue(kind: string, value: unknown): HTMLElement {
   }
   const span = document.createElement("span");
   span.className = "wx-diff-value";
-  span.textContent =
-    value === null || value === undefined
-      ? "—"
-      : typeof value === "string"
-        ? value
-        : kind === "list"
-          ? `${Array.isArray(value) ? value.length : 0} item(s)`
-          : JSON.stringify(value);
+  const text = valueText(kind, value);
+  if (text === "") {
+    span.classList.add("wx-diff-nothing");
+    span.textContent = "(nothing)";
+    return span;
+  }
+  if (segments === null) {
+    span.textContent = text;
+    return span;
+  }
+  for (const segment of segments) {
+    if (!segment.changed) {
+      span.appendChild(document.createTextNode(segment.text));
+      continue;
+    }
+    const mark = document.createElement(highlightClass === "wx-diff-removed" ? "del" : "ins");
+    mark.className = highlightClass;
+    mark.textContent = segment.text;
+    span.appendChild(mark);
+  }
   return span;
+}
+
+function humanizeKey(key: string): string {
+  const last = (key.split(".").pop() ?? key).replace(/^@/, "");
+  const words = last
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[-_]+/g, " ")
+    .trim()
+    .toLowerCase();
+  return words === "" ? key : words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+const NOTE_LABEL = "Note for you (never shown on your website)";
+
+/** The label line: the label itself (`.wx-diff-key`, kept for the row's identity) and
+ * an optional muted hint saying where on the page it sits. */
+function renderHead(entry: PublishDiffEntry): HTMLElement {
+  const head = document.createElement("div");
+  head.className = "wx-diff-head";
+  const label = document.createElement("span");
+  label.className = "wx-diff-key";
+  label.textContent = entry.label ?? (entry.previewOnly === true ? NOTE_LABEL : humanizeKey(entry.key));
+  head.appendChild(label);
+  if (entry.hint !== undefined && entry.hint !== "") {
+    const hint = document.createElement("span");
+    hint.className = "wx-diff-hint";
+    hint.textContent = entry.hint;
+    head.appendChild(hint);
+  }
+  return head;
+}
+
+function renderSide(title: string, side: "before" | "after", value: HTMLElement): HTMLElement {
+  const wrap = document.createElement("div");
+  wrap.className = `wx-diff-side wx-diff-${side}`;
+  const heading = document.createElement("span");
+  heading.className = "wx-diff-side-title";
+  heading.textContent = title;
+  wrap.append(heading, value);
+  return wrap;
+}
+
+function isBlank(value: unknown): boolean {
+  return value === null || value === undefined || (typeof value === "string" && value.trim() === "");
+}
+
+/** One plain (non-list) change as a stacked card. */
+function renderChangeRow(entry: PublishDiffEntry): HTMLElement {
+  const row = document.createElement("div");
+  row.className = "wx-diff-row";
+  row.appendChild(renderHead(entry));
+
+  if (entry.previewOnly === true) {
+    row.classList.add("wx-diff-row-note");
+    if (isBlank(entry.new)) {
+      const done = document.createElement("div");
+      done.className = "wx-diff-done";
+      done.textContent = "Marked as done";
+      row.appendChild(done);
+      return row;
+    }
+  }
+
+  const bothText = typeof entry.old === "string" && typeof entry.new === "string";
+  const words = bothText ? wordDiff(entry.old as string, entry.new as string) : null;
+  const pair = document.createElement("div");
+  pair.className = "wx-diff-pair";
+  pair.append(
+    renderSide(
+      "Before",
+      "before",
+      renderDiffValue(entry.kind, entry.old, words?.before ?? null, "wx-diff-removed"),
+    ),
+    renderSide(
+      "After",
+      "after",
+      renderDiffValue(entry.kind, entry.new, words?.after ?? null, "wx-diff-added"),
+    ),
+  );
+  row.appendChild(pair);
+  if (entry.previewOnly === true) {
+    const note = document.createElement("div");
+    note.className = "wx-diff-note-hint";
+    note.textContent = "This is a note for you, not text for your website. It is never published.";
+    row.appendChild(note);
+  }
+  return row;
 }
 
 /** A whole-array op's row: the key as a subheading, then one line per changed
@@ -159,16 +349,13 @@ function renderDiffValue(kind: string, value: unknown): HTMLElement {
  * keeps the plain old → new row (the "N item(s)" summary still covers the
  * array side there). */
 function renderListRow(
-  key: string,
+  entry: PublishDiffEntry,
   oldValue: unknown[] | null,
   newValue: unknown[] | null,
 ): HTMLElement {
   const row = document.createElement("div");
   row.className = "wx-diff-row wx-diff-row-list";
-  const keyEl = document.createElement("span");
-  keyEl.className = "wx-diff-key";
-  keyEl.textContent = key;
-  row.appendChild(keyEl);
+  row.appendChild(renderHead(entry));
 
   const lines = diffLists(oldValue ?? [], newValue ?? []);
   const holder = document.createElement("div");
@@ -198,10 +385,27 @@ function renderListRow(
   return row;
 }
 
-function groupLabel(fileKey: string): string {
+function groupLabel(fileKey: string, titles: Record<string, string> | undefined): string {
+  const given = titles?.[fileKey];
+  if (given !== undefined && given !== "") return given;
   if (fileKey === "theme") return "Theme";
-  if (fileKey === "_global") return "Global";
-  return fileKey;
+  if (fileKey === "_global") return "Whole site";
+  return fileKey
+    .replace(/[-_]+/g, " ")
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** Pages first (by their shown name), then the whole-site and theme groups. */
+function sortedGroupKeys(
+  changes: Record<string, PublishDiffEntry[]>,
+  titles: Record<string, string> | undefined,
+): string[] {
+  const rank = (key: string): number => (key === "_global" ? 1 : key === "theme" ? 2 : 0);
+  return Object.keys(changes).sort(
+    (a, b) =>
+      rank(a) - rank(b) || groupLabel(a, titles).localeCompare(groupLabel(b, titles)),
+  );
 }
 
 export function renderDiffGroups(
@@ -210,7 +414,7 @@ export function renderDiffGroups(
 ): HTMLElement {
   const wrap = document.createElement("div");
   wrap.className = "wx-diff-groups";
-  const groupKeys = Object.keys(changes).sort();
+  const groupKeys = sortedGroupKeys(changes, options.titles);
   if (groupKeys.length === 0) {
     const empty = document.createElement("p");
     empty.className = "wx-diff-empty";
@@ -222,7 +426,7 @@ export function renderDiffGroups(
     const group = document.createElement("div");
     group.className = "wx-diff-group";
     const title = document.createElement("h4");
-    title.textContent = groupLabel(groupKey);
+    title.textContent = groupLabel(groupKey, options.titles);
     group.appendChild(title);
     for (const entry of changes[groupKey] ?? []) {
       if (
@@ -231,26 +435,13 @@ export function renderDiffGroups(
         (entry.new === null || Array.isArray(entry.new)) &&
         (entry.old !== null || entry.new !== null)
       ) {
-        const listRow = renderListRow(entry.key, entry.old, entry.new);
+        const listRow = renderListRow(entry, entry.old, entry.new);
         const action = options.renderRowAction?.(groupKey, entry) ?? null;
         if (action !== null) listRow.appendChild(action);
         group.appendChild(listRow);
         continue;
       }
-      const row = document.createElement("div");
-      row.className = "wx-diff-row";
-      const key = document.createElement("span");
-      key.className = "wx-diff-key";
-      key.textContent = entry.key;
-      const arrow = document.createElement("span");
-      arrow.className = "wx-diff-arrow";
-      arrow.textContent = "→";
-      row.append(
-        key,
-        renderDiffValue(entry.kind, entry.old),
-        arrow,
-        renderDiffValue(entry.kind, entry.new),
-      );
+      const row = renderChangeRow(entry);
       const action = options.renderRowAction?.(groupKey, entry) ?? null;
       if (action !== null) row.appendChild(action);
       group.appendChild(row);
