@@ -46,6 +46,17 @@
      4.95 on surface) - see decisions/00049. */
   --wx-muted: #616a7e;
   --wx-surface: #f3f5f9;
+  --wx-note-bg: #fff8e6;
+  --wx-note-border: #e3b341;
+  --wx-note-title: #7a4f00;
+  --wx-note-text: #5a3d00;
+  --wx-after-bg: #f1faf4;
+  --wx-after-border: #9ccfae;
+  --wx-done-ink: #0f5a2a;
+  --wx-del-bg: #fde2e2;
+  --wx-del-ink: #8a1c1c;
+  --wx-ins-bg: #cdeed8;
+  --wx-ins-ink: #0f5a2a;
   --wx-canvas: #eaedf3;
   --wx-border: #dde2ea;
   /* Raised-button fill (decisions/00071): one step LIGHTER than the surface
@@ -89,6 +100,17 @@
   --wx-ink: #e4e7ed;
   --wx-muted: #9199aa;
   --wx-surface: #1a1d26;
+  --wx-note-bg: #33290f;
+  --wx-note-border: #9a7420;
+  --wx-note-title: #f0c35a;
+  --wx-note-text: #f3d58a;
+  --wx-after-bg: #142a1c;
+  --wx-after-border: #2f6b43;
+  --wx-done-ink: #6fd391;
+  --wx-del-bg: #4a1f1f;
+  --wx-del-ink: #ffa3a3;
+  --wx-ins-bg: #1d4a2b;
+  --wx-ins-ink: #8fe6aa;
   --wx-canvas: #14161d;
   --wx-border: #2d3140;
   --wx-btn-bg: #2e3446;
@@ -123,6 +145,17 @@
     --wx-ink: #e4e7ed;
     --wx-muted: #9199aa;
     --wx-surface: #1a1d26;
+    --wx-note-bg: #33290f;
+    --wx-note-border: #9a7420;
+    --wx-note-title: #f0c35a;
+    --wx-note-text: #f3d58a;
+    --wx-after-bg: #142a1c;
+    --wx-after-border: #2f6b43;
+    --wx-done-ink: #6fd391;
+    --wx-del-bg: #4a1f1f;
+    --wx-del-ink: #ffa3a3;
+    --wx-ins-bg: #1d4a2b;
+    --wx-ins-ink: #8fe6aa;
     --wx-canvas: #14161d;
     --wx-border: #2d3140;
     --wx-btn-bg: #2e3446;
@@ -1236,8 +1269,8 @@ html, body {
 }
 
 .wx-diff-after {
-  border-color: #9ccfae;
-  background: #f1faf4;
+  border-color: var(--wx-after-border);
+  background: var(--wx-after-bg);
 }
 
 .wx-diff-side-title {
@@ -1262,33 +1295,33 @@ html, body {
 }
 
 .wx-diff-removed {
-  background: #fde2e2;
-  color: #8a1c1c;
+  background: var(--wx-del-bg);
+  color: var(--wx-del-ink);
   text-decoration: line-through;
 }
 
 .wx-diff-added {
-  background: #cdeed8;
-  color: #0f5a2a;
+  background: var(--wx-ins-bg);
+  color: var(--wx-ins-ink);
   text-decoration: none;
   font-weight: 600;
 }
 
 .wx-diff-row-note .wx-diff-key {
-  color: #7a4f00;
+  color: var(--wx-note-title);
 }
 
 .wx-diff-row-note .wx-diff-side {
-  background: #fff8e6;
-  border-color: #e3b341;
+  background: var(--wx-note-bg);
+  border-color: var(--wx-note-border);
 }
 
 .wx-diff-done {
   padding: 8px 10px;
   border-radius: var(--wx-radius);
-  background: #f1faf4;
-  border: 1px solid #9ccfae;
-  color: #0f5a2a;
+  background: var(--wx-after-bg);
+  border: 1px solid var(--wx-after-border);
+  color: var(--wx-done-ink);
   font-weight: 600;
 }
 
@@ -5417,7 +5450,9 @@ div.wx-media-thumb {
 .wx-review-tab.is-active {
   background: var(--wx-ink);
   border-color: var(--wx-ink);
-  color: #fff;
+  /* The surface colour is the opposite of --wx-ink in BOTH themes, so the
+     selected tab stays readable in dark mode (where --wx-ink is near-white). */
+  color: var(--wx-surface);
 }
 
 .wx-review-pages {
@@ -5451,8 +5486,8 @@ div.wx-media-thumb {
 
 .wx-review-chip.is-active {
   border-color: #1f7a3d;
-  background: #f1faf4;
-  color: #0f5a2a;
+  background: var(--wx-after-bg);
+  color: var(--wx-done-ink);
 }
 
 .wx-review-chip-count {
@@ -5475,13 +5510,13 @@ div.wx-media-thumb {
 
 .wx-review-lines {
   padding: 6px 12px;
-  background: #fff8e6;
-  border-bottom: 1px solid #e3b341;
+  background: var(--wx-note-bg);
+  border-bottom: 1px solid var(--wx-note-border);
 }
 
 .wx-review-line {
   margin: 2px 0;
-  color: #5a3d00;
+  color: var(--wx-note-text);
   font-size: 0.8125rem;
 }
 
@@ -5650,7 +5685,10 @@ div.wx-media-thumb {
 
 .wx-review-side.is-active {
   background: #fff;
-  color: var(--wx-ink);
+  /* The pill track is always dark and the selected pill always white, so the
+     label is a fixed dark colour — never --wx-ink, which is near-white in
+     dark mode (white-on-white, reported 2026-12-14). */
+  color: #1a1d26;
 }
 
 .wx-review-list {
