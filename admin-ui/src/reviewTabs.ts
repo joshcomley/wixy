@@ -187,8 +187,13 @@ export function mountReviewTabs(
   }
 
   function restoreButton(): HTMLButtonElement {
-    const b = button("wx-review-restore", "\u2921", "Show menus");
+    const b = button("wx-review-restore", "", "Show menus");
     b.title = "Show menus";
+    // Four corner arrows pointing inward: the usual "exit full screen" glyph.
+    b.innerHTML =
+      '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" ' +
+      'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>';
     b.hidden = !maximized;
     b.addEventListener("click", () => setMaximized(false));
     return b;

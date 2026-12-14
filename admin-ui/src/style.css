@@ -5534,44 +5534,26 @@ div.wx-media-thumb {
 
 .wx-review-max-btn,
 .wx-review-restore {
-  box-sizing: border-box;
-  width: 44px;
-  height: 44px;
-  border: 1px solid var(--wx-border);
-  border-radius: 999px;
-  background: var(--wx-surface);
-  color: var(--wx-ink);
-  font-size: 1.25rem;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.wx-review-max-btn {
-  position: absolute;
-  right: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 38px;
-  height: 38px;
-}
-
-.wx-review-restore {
   position: absolute;
   z-index: 3;
-  top: max(10px, env(safe-area-inset-top, 0px));
-  right: max(10px, env(safe-area-inset-right, 0px));
-  background: rgba(30, 36, 48, 0.55);
-  border-color: rgba(255, 255, 255, 0.5);
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: rgba(20, 24, 32, 0.78);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 0 2px rgba(20, 24, 32, 0.25), 0 2px 8px rgba(0, 0, 0, 0.35);
   color: #fff;
-  opacity: 0.75;
-  transition: opacity 0.15s;
 }
 
 .wx-review-restore:hover,
 .wx-review-restore:focus-visible,
 .wx-review-restore:active {
-  opacity: 1;
-  background: rgba(30, 36, 48, 0.9);
+  background: rgba(20, 24, 32, 0.95);
 }
 
 .wx-review-restore[hidden] {
@@ -5595,15 +5577,7 @@ div.wx-media-thumb {
 }
 
 .wx-review-max .wx-review-sides {
-  opacity: 0.6;
   bottom: max(12px, env(safe-area-inset-bottom, 0px));
-  transition: opacity 0.15s;
-}
-
-.wx-review-max .wx-review-sides:hover,
-.wx-review-max .wx-review-sides:focus-within,
-.wx-review-max .wx-review-sides:active {
-  opacity: 1;
 }
 
 .wx-review-stepper button {
@@ -5632,7 +5606,9 @@ div.wx-media-thumb {
   display: flex;
   padding: 3px;
   border-radius: 999px;
-  background: rgba(30, 36, 48, 0.92);
+  background: rgba(20, 24, 32, 0.86);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
   box-shadow: var(--wx-shadow);
 }
 
