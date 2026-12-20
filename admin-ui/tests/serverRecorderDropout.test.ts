@@ -695,11 +695,180 @@ describe("background app switching (hidden document)", () => {
     recorder.cancel();
   });
 
+  it("checks an overdue hidden flatline on return before the next monitor tick", async () => {
+    const w = world();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+    const { recorder } = make(w, { document: doc, monitorIntervalMs: 3_000 });
+    await recorder.start();
+
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    w.audio.level = 0;
+    await vi.advanceTimersByTimeAsync(5_250);
+    expect(lastStatus(w).cutout).toBe(false);
+    expect(w.gum).toHaveBeenCalledOnce();
+
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(lastStatus(w).gaps).toEqual([[3_000, 5_250]]);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(w.gum).toHaveBeenCalledTimes(2);
+    recorder.cancel();
+  });
+
+  it("preserves an overdue hidden flatline while foreground audio resumes asynchronously", async () => {
+    const w = world();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+    const alerts = vi.fn();
+    const { recorder } = make(w, { document: doc, monitorIntervalMs: 3_000, onBackgroundCutoutAlert: alerts });
+    await recorder.start();
+
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    w.audio.level = 0;
+    await vi.advanceTimersByTimeAsync(5_250);
+    expect(lastStatus(w).cutout).toBe(false);
+
+    w.ctx.state = "suspended";
+    w.ctx.resume.mockImplementation(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+      w.ctx.state = "running";
+    });
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(w.gum).toHaveBeenCalledOnce();
+    expect(w.tracks[0]?.stopped).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(750);
+    expect(lastStatus(w).gaps).toEqual([[3_000, 6_000]]);
+    expect(alerts).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(w.gum).toHaveBeenCalledTimes(2);
+    recorder.cancel();
+  });
+
+  it("retains an overdue hidden flatline through another app switch during audio resume", async () => {
+    const w = world();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+    const alerts = vi.fn();
+    const { recorder } = make(w, { document: doc, monitorIntervalMs: 3_000, onBackgroundCutoutAlert: alerts });
+    await recorder.start();
+
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    w.audio.level = 0;
+    await vi.advanceTimersByTimeAsync(5_250);
+
+    w.ctx.state = "suspended";
+    w.ctx.resumable = false;
+    for (const state of ["visible", "hidden", "visible"] as const) {
+      doc.visibilityState = state;
+      doc.dispatchEvent(new Event("visibilitychange"));
+    }
+    expect(lastStatus(w).cutout).toBe(false);
+    expect(w.gum).toHaveBeenCalledOnce();
+    expect(w.tracks[0]?.stopped).toBe(false);
+
+    w.ctx.state = "running";
+    await vi.advanceTimersByTimeAsync(750);
+    expect(lastStatus(w).gaps).toEqual([[3_000, 6_000]]);
+    expect(alerts).toHaveBeenCalledOnce();
+    recorder.cancel();
+  });
+
+  it.each(["stop while hidden", "stop during resume", "pause during resume", "recorder error during resume"])(
+    "keeps the overdue hidden flatline in the saved recording on %s",
+    async (ending) => {
+      const w = world();
+      const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+      const { recorder, stops } = make(w, { document: doc, monitorIntervalMs: 3_000 });
+      await recorder.start();
+
+      doc.visibilityState = "hidden";
+      doc.dispatchEvent(new Event("visibilitychange"));
+      w.audio.level = 0;
+      await vi.advanceTimersByTimeAsync(5_250);
+      expect(lastStatus(w).cutout).toBe(false);
+
+      if (ending !== "stop while hidden") {
+        w.ctx.state = "suspended";
+        w.ctx.resumable = false;
+        doc.visibilityState = "visible";
+        doc.dispatchEvent(new Event("visibilitychange"));
+      }
+
+      if (ending === "recorder error during resume") {
+        FakeRecorder.last.onerror?.(new Event("error"));
+        FakeRecorder.last.stop();
+      } else {
+        if (ending === "pause during resume") {
+          recorder.pause();
+          recorder.resume();
+        }
+        recorder.stop();
+      }
+
+      expect(stops[0]?.gaps).toEqual([[3_000, 5_250]]);
+    },
+  );
+
+  it("retains the hidden flatline onset when a hidden poll cannot read suspended audio", async () => {
+    const w = world();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+    const alerts = vi.fn();
+    const { recorder } = make(w, { document: doc, monitorIntervalMs: 1_000, onBackgroundCutoutAlert: alerts });
+    await recorder.start();
+
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    w.audio.level = 0;
+    await vi.advanceTimersByTimeAsync(2_750);
+    w.ctx.state = "suspended";
+    w.ctx.resumable = false;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(lastStatus(w).cutout).toBe(false);
+    expect(w.gum).toHaveBeenCalledOnce();
+    expect(w.tracks[0]?.stopped).toBe(false);
+
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    w.ctx.state = "running";
+    await vi.advanceTimersByTimeAsync(750);
+    expect(lastStatus(w).gaps).toEqual([[1_000, 4_000]]);
+    expect(alerts).toHaveBeenCalledOnce();
+    recorder.cancel();
+  });
+
+  it("backdates to an overdue hidden flatline if track mute or stall opens a gap before audio resume finishes", async () => {
+    const w = world();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+    const alerts = vi.fn();
+    const { recorder } = make(w, { document: doc, monitorIntervalMs: 3_000, onBackgroundCutoutAlert: alerts });
+    await recorder.start();
+
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    w.audio.level = 0;
+    await vi.advanceTimersByTimeAsync(5_250);
+
+    w.ctx.state = "suspended";
+    w.ctx.resumable = false;
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(150);
+    w.tracks[0]?.fire("mute");
+    expect(lastStatus(w).cutout).toBe(true);
+    expect(lastStatus(w).gaps).toEqual([[3_000, 5_400]]);
+    expect(alerts).toHaveBeenCalledOnce();
+    recorder.cancel();
+  });
+
   function attachSpeakerGraph(ctx: FakeContext) {
     const speaker = { id: "hardware-speakers" };
     const oscillators: Array<{
       frequency: { value: number; setValueAtTime: ReturnType<typeof vi.fn> };
       type?: string;
+      onended?: (() => void) | null;
       connect: ReturnType<typeof vi.fn>;
       disconnect: ReturnType<typeof vi.fn>;
       start: ReturnType<typeof vi.fn>;
@@ -763,6 +932,32 @@ describe("background app switching (hidden document)", () => {
     expect(graph.oscillators[0]!.stop).toHaveBeenCalledOnce();
     expect(graph.oscillators[0]!.disconnect).toHaveBeenCalledOnce();
     expect(graph.gains[0]!.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the hidden warning connected until its audio has played", async () => {
+    const w = world();
+    const graph = attachSpeakerGraph(w.ctx);
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+    const { recorder } = make(w, { document: doc });
+    await recorder.start();
+
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    w.ctx.state = "suspended";
+    w.ctx.resumable = false;
+    w.tracks[0]!.fire("mute");
+    const pip = graph.oscillators[1]!;
+    const pipGain = graph.gains[1]!;
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(pip.disconnect).not.toHaveBeenCalled();
+    expect(pipGain.disconnect).not.toHaveBeenCalled();
+
+    w.ctx.state = "running";
+    pip.onended?.();
+    expect(pip.disconnect).toHaveBeenCalledOnce();
+    expect(pipGain.disconnect).toHaveBeenCalledOnce();
+    recorder.cancel();
   });
 
   it("continues recording seamlessly in the background when the microphone keeps delivering sound", async () => {

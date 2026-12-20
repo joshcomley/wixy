@@ -86,6 +86,7 @@ export interface GainNodeLike extends AudioNodeLike {
 export interface OscillatorNodeLike extends AudioNodeLike {
   readonly frequency: AudioParamLike;
   type?: string;
+  onended?: (() => void) | null;
   start(when?: number): void;
   stop(when?: number): void;
 }
@@ -249,6 +250,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   let source: AudioNodeLike | null = null;
   let keepAliveOsc: OscillatorNodeLike | null = null;
   let keepAliveGain: GainNodeLike | null = null;
+  let disconnectHiddenBeep: (() => void) | null = null;
   let sampleBuffer: Float32Array | null = null;
   let level = 0;
   let gapList: VoiceGap[] = [];
@@ -261,6 +263,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   let deadWhilePaused = false;
   let flatSince = 0;
   let hiddenFlatline: { startedAt: number; elapsedMs: number } | null = null;
+  let foregroundFlatlineAtMs: number | null = null;
   let lastSliceAt = 0;
   let currentSliceMs = VOICE_SLICE_MS;
   let sliceRequestedAt: number | null = null;
@@ -382,6 +385,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       };
       startedRecorder.onerror = (event) => {
         if (recorder !== startedRecorder) return;
+        if (state === "recording") settleFlatlineBeforeEndingSegment();
         accumulatedMs = currentElapsed();
         state = "stopping";
         options.onError?.(event);
@@ -433,6 +437,8 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
 
   function pause(): void {
     if (state !== "recording") return;
+    settleFlatlineBeforeEndingSegment();
+    hiddenFlatline = null;
     state = "paused";
     accumulatedMs = Math.min(accumulatedMs + Math.max(0, now() - segmentStartedAt), VOICE_MAX_DURATION_MS);
     elapsed = accumulatedMs;
@@ -496,6 +502,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       return;
     }
     if (state === "recording") {
+      settleFlatlineBeforeEndingSegment();
       accumulatedMs = Math.min(accumulatedMs + Math.max(0, now() - segmentStartedAt), VOICE_MAX_DURATION_MS);
     }
     state = "stopping";
@@ -577,6 +584,8 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     beepedForCurrentGap = false;
     deferredReconnect = false;
     reconnecting = false;
+    hiddenFlatline = null;
+    foregroundFlatlineAtMs = null;
     trackCleanup?.();
     trackCleanup = null;
     activeTrack = null;
@@ -691,10 +700,27 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     if (!ctx || !speaker || speaker === destination || typeof ctx.createOscillator !== "function" || typeof ctx.createGain !== "function") {
       return;
     }
+    disconnectHiddenBeep?.();
     try {
       if (ctx.state !== "running") void ctx.resume().catch(() => undefined);
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
+      // The context's audio clock can stop while hidden. Disconnect when the audio finishes.
+      disconnectHiddenBeep = () => {
+        osc.onended = null;
+        disconnectHiddenBeep = null;
+        try {
+          osc.disconnect();
+        } catch {
+          // Already disconnected.
+        }
+        try {
+          gain.disconnect();
+        } catch {
+          // Already disconnected.
+        }
+      };
+      osc.onended = disconnectHiddenBeep;
       const t0 = Math.max(0, ctx.currentTime);
       osc.type = "sine";
       osc.frequency.value = 660;
@@ -707,19 +733,8 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       gain.connect(speaker);
       osc.start(t0);
       osc.stop(t0 + 0.21);
-      setTimeoutFn(() => {
-        try {
-          osc.disconnect();
-        } catch {
-          // Done.
-        }
-        try {
-          gain.disconnect();
-        } catch {
-          // Done.
-        }
-      }, 300);
     } catch {
+      disconnectHiddenBeep?.();
       // Best-effort alert; recording state is unaffected.
     }
   }
@@ -753,6 +768,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   }
 
   function closeAudio(): void {
+    disconnectHiddenBeep?.();
     stopKeepAlive();
     disconnectMicrophone();
     if (destination) {
@@ -773,6 +789,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     const t = now();
     flatSince = t;
     hiddenFlatline = null;
+    foregroundFlatlineAtMs = null;
     lastSliceAt = t;
     sliceRequestedAt = null;
     ctxChangedAt = t;
@@ -827,11 +844,32 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     return getDoc()?.visibilityState === "hidden";
   }
 
-  function openGap(atMs: number): void {
+  function consumeOverdueHiddenOnset(): number | null {
+    let onset = foregroundFlatlineAtMs;
+    foregroundFlatlineAtMs = null;
+    if (hiddenFlatline !== null && now() - hiddenFlatline.startedAt >= hiddenFlatlineMs) {
+      onset = onset !== null ? Math.min(onset, hiddenFlatline.elapsedMs) : hiddenFlatline.elapsedMs;
+      hiddenFlatline = null;
+    }
+    return onset;
+  }
+
+  function settleFlatlineBeforeEndingSegment(): void {
+    if (openGapStartMs !== null || reconnecting) return;
+    const onset = consumeOverdueHiddenOnset();
+    if (onset === null) return;
+    // The segment is ending, so a suspended analyser cannot supply another sample for it.
+    const peak = sample()?.peak ?? null;
+    if (peak === null || peak === 0) openGap(onset, true);
+  }
+
+  function openGap(atMs: number, beganHidden = isHidden()): void {
+    const hiddenOnset = consumeOverdueHiddenOnset();
     if (openGapStartMs !== null) return;
-    openGapStartMs = Math.max(0, atMs);
+    const startAt = hiddenOnset !== null ? Math.min(atMs, hiddenOnset) : atMs;
+    openGapStartMs = Math.max(0, startAt);
     notifyMic();
-    if (isHidden()) playHiddenCutoutBeep();
+    if (beganHidden || hiddenOnset !== null) playHiddenCutoutBeep();
   }
 
   /** The microphone is back and delivering sound: the gap ends now. */
@@ -848,6 +886,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     muteTimer = null;
     flatSince = now();
     hiddenFlatline = null;
+    foregroundFlatlineAtMs = null;
     notifyMic();
   }
 
@@ -961,8 +1000,10 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     const measured = sample();
     const peak = measured?.peak ?? null;
     if (peak !== 0) flatSince = t;
-    if (peak === 0 && isHidden()) hiddenFlatline ??= { startedAt: t, elapsedMs: currentElapsed() };
-    else hiddenFlatline = null;
+    // A suspended analyser cannot tell us whether the preserved microphone recovered.
+    if (!isHidden() || (peak !== null && peak !== 0)) hiddenFlatline = null;
+    else if (peak === 0) hiddenFlatline ??= { startedAt: t, elapsedMs: currentElapsed() };
+    if (checkForegroundFlatline(peak) && !isHidden()) recoverForegroundMic();
 
     // The track itself ended or went mute (a platform that fires no event, or a missed one).
     const track = activeTrack;
@@ -1024,7 +1065,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     // background (Android refuses background `getUserMedia`); instead open the gap backdated to
     // when silence began and alert the user once so the preserved track can auto-recover on return.
     if (isHidden()) {
-      if (hiddenFlatline !== null && t - hiddenFlatline.startedAt >= hiddenFlatlineMs) {
+      if (peak === 0 && hiddenFlatline !== null && t - hiddenFlatline.startedAt >= hiddenFlatlineMs) {
         openGap(hiddenFlatline.elapsedMs);
       }
       return;
@@ -1130,33 +1171,54 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     }, reconnectRetryMs);
   }
 
+  /** The first available foreground sample verifies silence observed before visibility changed. */
+  function checkForegroundFlatline(peak: number | null): boolean {
+    if (foregroundFlatlineAtMs === null || peak === null) return false;
+    const startedAt = foregroundFlatlineAtMs;
+    foregroundFlatlineAtMs = null;
+    if (peak !== 0 || openGapStartMs !== null || reconnecting) return false;
+    openGap(startedAt, true);
+    return true;
+  }
+
+  function recoverForegroundMic(): void {
+    if (!deferredReconnect && (openGapStartMs === null || reconnecting || retryTimer !== null)) return;
+    deferredReconnect = false;
+    if (activeTrack === null || activeTrack.readyState === "ended") {
+      void reconnect();
+    } else {
+      // Give a preserved track a brief grace to deliver sound before replacing it.
+      waitForTrackSound();
+    }
+  }
+
   function listenForVisibility(): void {
     const doc = getDoc();
     if (!doc) return;
-    const onVisible = (): void => {
+    const onVisibility = (): void => {
+      if (doc.visibilityState === "hidden") return;
+      const backgroundFlatline = hiddenFlatline;
       hiddenFlatline = null;
       if ((state === "recording" || state === "paused") && doc.visibilityState === "visible") {
         if (wakeSentinel === null || wakeSentinel.released === true) holdScreenAwake();
         if (audioCtx && audioCtx.state !== "running") void audioCtx.resume().catch(() => undefined);
         if (state === "recording") {
-          if (deferredReconnect || (openGapStartMs !== null && !reconnecting && retryTimer === null)) {
-            deferredReconnect = false;
-            if (activeTrack === null || activeTrack.readyState === "ended") {
-              void reconnect();
-            } else {
-              // Give a preserved track that Android muted while hidden a brief grace to unmute now
-              // that Chrome is back in front, replacing it only if it stays silent.
-              waitForTrackSound();
-            }
+          // A throttled monitor may not have polled again before the page returned to foreground.
+          if (backgroundFlatline !== null && openGapStartMs === null && !reconnecting
+            && now() - backgroundFlatline.startedAt >= hiddenFlatlineMs) {
+            foregroundFlatlineAtMs ??= backgroundFlatline.elapsedMs;
           }
+          // Another app switch can arrive before resume supplies a usable sample.
+          if (foregroundFlatlineAtMs !== null) checkForegroundFlatline(sample()?.peak ?? null);
+          recoverForegroundMic();
         } else if (deferredReconnect && (activeTrack === null || trackIsDead(activeTrack))) {
           deferredReconnect = false;
           deadWhilePaused = true;
         }
       }
     };
-    doc.addEventListener("visibilitychange", onVisible);
-    removeVisibilityListener = () => doc.removeEventListener("visibilitychange", onVisible);
+    doc.addEventListener("visibilitychange", onVisibility);
+    removeVisibilityListener = () => doc.removeEventListener("visibilitychange", onVisibility);
   }
 
   function listenForDeviceChange(): void {

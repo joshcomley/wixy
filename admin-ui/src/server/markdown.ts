@@ -18,7 +18,7 @@ const ESCAPABLE = "\\`*_~[]()#+-.!|>";
 const BARE_URL_RE = /https?:\/\/[^\s<>"']+/iy;
 const HTTP_URL_RE = /^https?:\/\/[^\s<>"'\u0000-\u001f]+$/i;
 const WINDOWS_PATH_PREFIX_RE = /(?:[a-z]:\\|\\\\[^\\\s<>:"'/|?*]+\\)/iy;
-const WINDOWS_PATH_TAIL_RE = /[^\s<>:"'/|?*`]*/y;
+const WINDOWS_PATH_TAIL_RE = /[^\s<>:"/|?*`]*/y;
 const ALNUM_RE = /[\p{L}\p{N}]/u;
 
 const FENCE_RE = /^ {0,3}(`{3,}(?!`)|~{3,}(?!~))(?=[^`]*$)[ \t]*([^\s`]*)/;
@@ -166,13 +166,19 @@ function findCloser(s: string, from: number, ch: string, n: number, codeClosers:
 }
 
 /** Index of the `]` matching the `[` at `open`, or -1. */
-function findLabelEnd(s: string, open: number): number {
+function findLabelEnd(s: string, open: number, codeClosers: ReadonlyMap<number, number> | null): number {
   let depth = 0;
   const limit = Math.min(s.length, open + MAX_LABEL_SCAN);
   for (let j = open; j < limit; j += 1) {
     const c = s.charAt(j);
     if (c === "\\") {
       j += 1;
+    } else if (c === "`" && codeClosers !== null) {
+      const end = codeClosers.get(j);
+      let next = j + 1;
+      while (next < limit && s.charAt(next) === "`") next += 1;
+      if (end !== undefined && end >= limit) return -1;
+      j = (end !== undefined ? end + next - j : next) - 1;
     } else if (c === "[") {
       depth += 1;
     } else if (c === "]") {
@@ -181,6 +187,21 @@ function findLabelEnd(s: string, open: number): number {
     }
   }
   return -1;
+}
+
+function resolveLinkAt(
+  s: string,
+  open: number,
+  codeClosers: ReadonlyMap<number, number>,
+): { close: number; dest: ParsedDest } | null {
+  for (const closers of [codeClosers, null]) {
+    const close = findLabelEnd(s, open, closers);
+    if (close !== -1 && s.charAt(close + 1) === "(") {
+      const dest = parseDest(s, close + 1);
+      if (dest !== null) return { close, dest };
+    }
+  }
+  return null;
 }
 
 interface ParsedDest {
@@ -241,20 +262,23 @@ function readWindowsPath(s: string, start: number): string | undefined {
 /** Splits a bare-URL match into the link and the sentence punctuation that trails it. */
 function peelUrl(raw: string): { url: string; trailing: string } {
   let end = raw.length;
-  let extraClosers: number | null = null;
+  let imbalance: { parens: number; brackets: number } | null = null;
   while (end > 0) {
     const last = raw.charAt(end - 1);
-    if (last === ")") {
-      if (extraClosers === null) {
-        extraClosers = 0;
+    if (last === ")" || last === "]") {
+      if (imbalance === null) {
+        imbalance = { parens: 0, brackets: 0 };
         for (const ch of raw) {
-          if (ch === ")") extraClosers += 1;
-          else if (ch === "(") extraClosers -= 1;
+          if (ch === ")") imbalance.parens += 1;
+          else if (ch === "(") imbalance.parens -= 1;
+          else if (ch === "]") imbalance.brackets += 1;
+          else if (ch === "[") imbalance.brackets -= 1;
         }
       }
-      if (extraClosers <= 0) break;
-      extraClosers -= 1;
-    } else if (!".,!?;:'\"]*".includes(last)) {
+      const kind = last === ")" ? "parens" : "brackets";
+      if (imbalance[kind] <= 0) break;
+      imbalance[kind] -= 1;
+    } else if (!".,!?;:'\"".includes(last)) {
       break;
     }
     end -= 1;
@@ -347,27 +371,25 @@ function renderInline(
     }
 
     if (c === "[" && depth < MAX_INLINE_DEPTH) {
-      const close = findLabelEnd(s, i);
-      if (close !== -1 && s.charAt(close + 1) === "(") {
-        const dest = parseDest(s, close + 1);
-        if (dest !== null) {
-          const label = s.slice(i + 1, close);
-          if (!inLink && HTTP_URL_RE.test(dest.url) && label.trim() !== "") {
-            flush();
-            const a = doc.createElement("a");
-            a.href = dest.url;
-            a.rel = "noopener noreferrer";
-            a.target = "_blank";
-            if (dest.title !== null && dest.title !== "") a.title = dest.title;
-            renderInline(a, label, doc, depth + 1, true);
-            container.appendChild(a);
-          } else {
-            // A refused scheme (javascript:, data:, ...) or a relative target stays literal text.
-            buf += s.slice(i, dest.end);
-          }
-          i = dest.end;
-          continue;
+      const resolved = resolveLinkAt(s, i, codeClosers);
+      if (resolved !== null) {
+        const { close, dest } = resolved;
+        const label = s.slice(i + 1, close);
+        if (!inLink && HTTP_URL_RE.test(dest.url) && label.trim() !== "") {
+          flush();
+          const a = doc.createElement("a");
+          a.href = dest.url;
+          a.rel = "noopener noreferrer";
+          a.target = "_blank";
+          if (dest.title !== null && dest.title !== "") a.title = dest.title;
+          renderInline(a, label, doc, depth + 1, true);
+          container.appendChild(a);
+        } else {
+          // A refused scheme (javascript:, data:, ...) or a relative target stays literal text.
+          buf += s.slice(i, dest.end);
         }
+        i = dest.end;
+        continue;
       }
       buf += c;
       i += 1;
@@ -592,6 +614,11 @@ function renderItem(itemLines: string[], quoteDepth: number, listDepth: number, 
   const doc = ctx.doc;
   const li = doc.createElement("li");
   li.className = "wx-srv-md-li";
+  const firstLine = itemLines[0] ?? "";
+  if (interruptsParagraph(firstLine) || listMatch(firstLine) !== null || isTableStart(itemLines, 0)) {
+    parseBlocks(li, itemLines, quoteDepth, listDepth + 1, ctx);
+    return li;
+  }
   let headEnd = 1;
   while (headEnd < itemLines.length) {
     const line = itemLines[headEnd] ?? "";

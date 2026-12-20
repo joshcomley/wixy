@@ -20,9 +20,21 @@ describe("server markdown", () => {
     expect(render(text).textContent).toBe(text);
   });
 
+  it("preserves apostrophes in Windows directory names", () => {
+    const text = String.raw`See C:\Users\O'Neil\_draft.md and \\server\share\O'Neil\.env.`;
+    expect(render(text).textContent).toBe(text);
+  });
+
   it("keeps linking uppercase HTTP schemes in existing messages", () => {
     const url = "HTTPS://example.com/abc_";
     expect(render(url).querySelector("a")?.getAttribute("href")).toBe(url);
+  });
+
+  it("preserves a wildcard at the end of a bare URL", () => {
+    const url = "https://example.com/search?pattern=report*";
+    expect(render(`Search ${url}.`).querySelector("a")?.getAttribute("href")).toBe(url);
+    const italic = render("*https://example.com/search?pattern=report*");
+    expect(italic.querySelector("em a")?.getAttribute("href")).toBe(url.slice(0, -1));
   });
 
   it("does not reuse failed inline closer searches from a link label", () => {
@@ -128,6 +140,14 @@ describe("server markdown", () => {
     expect(links[0]?.rel).toBe("noopener noreferrer");
   });
 
+  it("keeps closing square brackets outside bare links but preserves IPv6 brackets", () => {
+    const text = "[https://example.com] [http://[::1]]";
+    const el = render(text);
+    expect([...el.querySelectorAll("a")].map((a) => a.getAttribute("href")))
+      .toEqual(["https://example.com", "http://[::1]"]);
+    expect(el.textContent).toBe(text);
+  });
+
   it("only draws http(s) links", () => {
     for (const bad of ["javascript:alert(1)", "data:text/html,x", "vbscript:x", "/rel"]) {
       const el = render(`[x](${bad})`);
@@ -137,6 +157,14 @@ describe("server markdown", () => {
     const ok = render('[x](https://e.com/Foo_(bar) "t")');
     expect(ok.querySelector("a")?.getAttribute("href")).toBe("https://e.com/Foo_(bar)");
     expect(ok.querySelector("a")?.title).toBe("t");
+  });
+
+  it("keeps square brackets inside inline code from ending a link label", () => {
+    const el = render("[Type `]` to exit](https://example.com/help)");
+    const anchor = el.querySelector("a");
+    expect(anchor?.getAttribute("href")).toBe("https://example.com/help");
+    expect(anchor?.textContent).toBe("Type ] to exit");
+    expect(anchor?.querySelector("code")?.textContent).toBe("]");
   });
 
   it("never produces markup from hostile text", () => {
@@ -207,6 +235,14 @@ describe("server markdown", () => {
 
     const deep = render("1. first\n  - sub A\n    - sub B");
     expect(deep.querySelector("ol > li > ul > li > ul > li")?.textContent).toBe("sub B");
+  });
+
+  it("renders a fence that starts a list item as one code block", () => {
+    const text = "1. ````js\n   ```\n   const n = 1;\n   ```\n   ````\n2. Done";
+    const el = render(text);
+    expect(el.querySelectorAll("ol > li")).toHaveLength(2);
+    expect(el.querySelectorAll("pre")).toHaveLength(1);
+    expect(el.querySelector("ol > li > pre > code")?.textContent).toBe("```\nconst n = 1;\n```");
   });
 
   it("paragraph break parity and no stray text between blocks", () => {
