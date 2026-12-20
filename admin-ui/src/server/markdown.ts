@@ -166,13 +166,19 @@ function findCloser(s: string, from: number, ch: string, n: number, codeClosers:
 }
 
 /** Index of the `]` matching the `[` at `open`, or -1. */
-function findLabelEnd(s: string, open: number): number {
+function findLabelEnd(s: string, open: number, codeClosers: ReadonlyMap<number, number> | null): number {
   let depth = 0;
   const limit = Math.min(s.length, open + MAX_LABEL_SCAN);
   for (let j = open; j < limit; j += 1) {
     const c = s.charAt(j);
     if (c === "\\") {
       j += 1;
+    } else if (c === "`" && codeClosers !== null) {
+      const end = codeClosers.get(j);
+      let next = j + 1;
+      while (next < limit && s.charAt(next) === "`") next += 1;
+      if (end !== undefined && end >= limit) return -1;
+      j = (end !== undefined ? end + next - j : next) - 1;
     } else if (c === "[") {
       depth += 1;
     } else if (c === "]") {
@@ -181,6 +187,21 @@ function findLabelEnd(s: string, open: number): number {
     }
   }
   return -1;
+}
+
+function resolveLinkAt(
+  s: string,
+  open: number,
+  codeClosers: ReadonlyMap<number, number>,
+): { close: number; dest: ParsedDest } | null {
+  for (const closers of [codeClosers, null]) {
+    const close = findLabelEnd(s, open, closers);
+    if (close !== -1 && s.charAt(close + 1) === "(") {
+      const dest = parseDest(s, close + 1);
+      if (dest !== null) return { close, dest };
+    }
+  }
+  return null;
 }
 
 interface ParsedDest {
@@ -350,27 +371,25 @@ function renderInline(
     }
 
     if (c === "[" && depth < MAX_INLINE_DEPTH) {
-      const close = findLabelEnd(s, i);
-      if (close !== -1 && s.charAt(close + 1) === "(") {
-        const dest = parseDest(s, close + 1);
-        if (dest !== null) {
-          const label = s.slice(i + 1, close);
-          if (!inLink && HTTP_URL_RE.test(dest.url) && label.trim() !== "") {
-            flush();
-            const a = doc.createElement("a");
-            a.href = dest.url;
-            a.rel = "noopener noreferrer";
-            a.target = "_blank";
-            if (dest.title !== null && dest.title !== "") a.title = dest.title;
-            renderInline(a, label, doc, depth + 1, true);
-            container.appendChild(a);
-          } else {
-            // A refused scheme (javascript:, data:, ...) or a relative target stays literal text.
-            buf += s.slice(i, dest.end);
-          }
-          i = dest.end;
-          continue;
+      const resolved = resolveLinkAt(s, i, codeClosers);
+      if (resolved !== null) {
+        const { close, dest } = resolved;
+        const label = s.slice(i + 1, close);
+        if (!inLink && HTTP_URL_RE.test(dest.url) && label.trim() !== "") {
+          flush();
+          const a = doc.createElement("a");
+          a.href = dest.url;
+          a.rel = "noopener noreferrer";
+          a.target = "_blank";
+          if (dest.title !== null && dest.title !== "") a.title = dest.title;
+          renderInline(a, label, doc, depth + 1, true);
+          container.appendChild(a);
+        } else {
+          // A refused scheme (javascript:, data:, ...) or a relative target stays literal text.
+          buf += s.slice(i, dest.end);
         }
+        i = dest.end;
+        continue;
       }
       buf += c;
       i += 1;

@@ -152,6 +152,14 @@ describe("server markdown", () => {
     expect(ok.querySelector("a")?.title).toBe("t");
   });
 
+  it("keeps square brackets inside inline code from ending a link label", () => {
+    const el = render("[Type `]` to exit](https://example.com/help)");
+    const anchor = el.querySelector("a");
+    expect(anchor?.getAttribute("href")).toBe("https://example.com/help");
+    expect(anchor?.textContent).toBe("Type ] to exit");
+    expect(anchor?.querySelector("code")?.textContent).toBe("]");
+  });
+
   it("never produces markup from hostile text", () => {
     const el = render("<img src=x onerror=alert(1)> <script>x</script> **<b>hi</b>**");
     expect(el.querySelector("img,script,b")).toBeNull();

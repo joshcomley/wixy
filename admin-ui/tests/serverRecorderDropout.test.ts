@@ -716,6 +716,37 @@ describe("background app switching (hidden document)", () => {
     recorder.cancel();
   });
 
+  it("preserves an overdue hidden flatline while foreground audio resumes asynchronously", async () => {
+    const w = world();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+    const alerts = vi.fn();
+    const { recorder } = make(w, { document: doc, monitorIntervalMs: 3_000, onBackgroundCutoutAlert: alerts });
+    await recorder.start();
+
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    w.audio.level = 0;
+    await vi.advanceTimersByTimeAsync(5_250);
+    expect(lastStatus(w).cutout).toBe(false);
+
+    w.ctx.state = "suspended";
+    w.ctx.resume.mockImplementation(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+      w.ctx.state = "running";
+    });
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(w.gum).toHaveBeenCalledOnce();
+    expect(w.tracks[0]?.stopped).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(750);
+    expect(lastStatus(w).gaps).toEqual([[3_000, 6_000]]);
+    expect(alerts).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(w.gum).toHaveBeenCalledTimes(2);
+    recorder.cancel();
+  });
+
   function attachSpeakerGraph(ctx: FakeContext) {
     const speaker = { id: "hardware-speakers" };
     const oscillators: Array<{
