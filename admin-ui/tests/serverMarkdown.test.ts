@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderServerMarkdownInto } from "../src/server/markdown";
 import { findMarkRanges } from "../src/server/searchMarks";
 
@@ -9,6 +9,107 @@ function render(src: string): HTMLElement {
 }
 
 describe("server markdown", () => {
+  it("preserves consecutive blank lines and their whitespace in plain text", () => {
+    for (const text of ["First\n\n \n\nSecond", "\nFirst\n\n", " \n \n"]) {
+      expect(render(text).textContent).toBe(text);
+    }
+  });
+
+  it("preserves UNC paths and Windows filenames that start with punctuation", () => {
+    const text = String.raw`See C:\Users\me\.env, D:\build\_cache, \\server\share\guide and "C:\Program Files\app\.env".`;
+    expect(render(text).textContent).toBe(text);
+  });
+
+  it("keeps linking uppercase HTTP schemes in existing messages", () => {
+    const url = "HTTPS://example.com/abc_";
+    expect(render(url).querySelector("a")?.getAttribute("href")).toBe(url);
+  });
+
+  it("does not reuse failed inline closer searches from a link label", () => {
+    const el = render("[Label *word and `](https://example.com/) then *italic* and `code`");
+    expect(el.querySelector("a")?.textContent).toBe("Label *word and `");
+    expect(el.querySelector("em")?.textContent).toBe("italic");
+    expect(el.querySelector("code")?.textContent).toBe("code");
+  });
+
+  it("does not rescan suffixes for distinct unclosed backtick runs", () => {
+    const input = "text " + Array.from({ length: 70 }, (_, i) => "`".repeat(i + 1) + "a ").join("");
+    const indexOf = String.prototype.indexOf;
+    let searches = 0;
+    const spy = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (this: string, search, from) {
+      if (this === input && search === "`") searches += 1;
+      return indexOf.call(this, search, from);
+    });
+    try {
+      expect(render(input).textContent).toBe(input);
+      expect(searches).toBeLessThanOrEqual(70);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("ends a GFM table before a heading even when it contains a pipe", () => {
+    const el = render("| Name | Value |\n| --- | --- |\n| A | B |\nOnly a name\n# Next | steps");
+    expect(el.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(el.querySelector("h4")?.textContent).toBe("Next | steps");
+  });
+
+  it("counts unbalanced trailing link parentheses in one pass", () => {
+    const url = "https://example.com/a(b)";
+    const urlIterator = String.prototype[Symbol.iterator];
+    let traversals = 0;
+    const spy = vi.spyOn(String.prototype, Symbol.iterator).mockImplementation(function (this: string) {
+      if (this.startsWith(url)) traversals += 1;
+      return urlIterator.call(this);
+    });
+    try {
+      const text = url + ")".repeat(80);
+      const el = render(text);
+      expect(el.textContent).toBe(text);
+      expect(el.querySelector("a")?.textContent).toBe(url);
+      expect(traversals).toBeLessThanOrEqual(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("reads long backtick fence info containing a stray backtick as literal text promptly", () => {
+    const line = "```" + "x".repeat(48_000) + "`";
+    const started = performance.now();
+    expect(render(line).textContent).toBe(line);
+    expect(performance.now() - started).toBeLessThan(300);
+  });
+
+  it("reads a long indented malformed table delimiter as literal text promptly", () => {
+    const text = "First | Second\n" + " ".repeat(36_000) + "not-a-delimiter";
+    const started = performance.now();
+    expect(render(text).textContent).toBe(text);
+    expect(performance.now() - started).toBeLessThan(300);
+  });
+
+  it("reads a long heading with internal whitespace promptly", () => {
+    const heading = "First" + " ".repeat(36_000) + "Second";
+    const started = performance.now();
+    expect(render(`# ${heading} ###`).querySelector("h4")?.textContent).toBe(heading);
+    expect(performance.now() - started).toBeLessThan(300);
+  });
+
+  it("renders ragged table padding without multiplying empty DOM cells", () => {
+    const columns = 24;
+    const row = `|${" x |".repeat(columns)}`;
+    const divider = `|${" --- |".repeat(columns)}`;
+    const el = render([row, divider, ...Array<string>(24).fill("| populated |")].join("\n"));
+    const cells = [...el.querySelectorAll<HTMLTableCellElement>("tbody tr:first-child td")];
+    expect(el.querySelectorAll("tbody td")).toHaveLength(48);
+    expect(cells.map((cell) => cell.colSpan)).toEqual([1, 23]);
+  });
+
+  it("preserves two-space list nesting after blank lines under ordered items", () => {
+    const el = render("10. First\n\n  - Second\n\n    - Third\n11. Fourth");
+    expect(el.querySelector("ol > li > ul > li > ul > li")?.textContent).toBe("Third");
+    expect(el.querySelectorAll("ol > li")).toHaveLength(2);
+  });
+
   it("keeps plain text and line breaks literal", () => {
     const el = render("first\nsecond");
     expect(el.textContent).toBe("first\nsecond");
@@ -109,9 +210,14 @@ describe("server markdown", () => {
   });
 
   it("paragraph break parity and no stray text between blocks", () => {
-    const el = render("para one\n\npara two https://example.com/x");
-    expect(el.childNodes).toHaveLength(2);
+    const src = "para one\n\npara two https://example.com/x";
+    const el = render(src);
+    expect(el.textContent).toBe(src);
+    expect(el.childNodes).toHaveLength(1);
     expect(el.querySelectorAll("a")).toHaveLength(1);
+
+    const blocks = render("# Heading\n\npara after heading");
+    expect([...blocks.childNodes].every((n) => n.nodeType === Node.ELEMENT_NODE)).toBe(true);
   });
 
   it("is searchable", () => {

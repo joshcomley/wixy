@@ -671,6 +671,30 @@ describe("wake lock", () => {
 });
 
 describe("background app switching (hidden document)", () => {
+  it("requires two seconds of hidden flatline before opening a gap", async () => {
+    const w = world();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+    const alerts = vi.fn();
+    const { recorder } = make(w, { document: doc, onBackgroundCutoutAlert: alerts });
+    await recorder.start();
+    w.audio.level = 0;
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(1_750);
+    expect(lastStatus(w).cutout).toBe(false);
+    expect(alerts).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(lastStatus(w).cutout).toBe(true);
+    expect(lastStatus(w).gaps[0]?.[0]).toBeGreaterThanOrEqual(3_000);
+    expect(alerts).toHaveBeenCalledOnce();
+    expect(w.gum).toHaveBeenCalledOnce();
+    expect(w.tracks[0]?.stopped).toBe(false);
+    recorder.cancel();
+  });
+
   function attachSpeakerGraph(ctx: FakeContext) {
     const speaker = { id: "hardware-speakers" };
     const oscillators: Array<{

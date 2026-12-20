@@ -12,18 +12,21 @@ const MAX_LIST_DEPTH = 6;
 const MAX_INLINE_DEPTH = 6;
 const MAX_LABEL_SCAN = 1000;
 const MAX_URL_SCAN = 2000;
+const MAX_TABLE_COLUMNS = 1000; // The browser clamps a cell's colSpan to this limit.
 
 const ESCAPABLE = "\\`*_~[]()#+-.!|>";
-const BARE_URL_RE = /https?:\/\/[^\s<>"']+/y;
+const BARE_URL_RE = /https?:\/\/[^\s<>"']+/iy;
 const HTTP_URL_RE = /^https?:\/\/[^\s<>"'\u0000-\u001f]+$/i;
+const WINDOWS_PATH_PREFIX_RE = /(?:[a-z]:\\|\\\\[^\\\s<>:"'/|?*]+\\)/iy;
+const WINDOWS_PATH_TAIL_RE = /[^\s<>:"'/|?*`]*/y;
 const ALNUM_RE = /[\p{L}\p{N}]/u;
 
-const FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^`]*$/;
-const HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+const FENCE_RE = /^ {0,3}(`{3,}(?!`)|~{3,}(?!~))(?=[^`]*$)[ \t]*([^\s`]*)/;
+const HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]+([\s\S]*))?$/;
 const HR_RE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const QUOTE_RE = /^ {0,3}>/;
 const LIST_RE = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(\S.*)$/;
-const TABLE_DELIM_RE = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+const TABLE_DIVIDER_RE = /^:?-+:?$/;
 
 interface ListMatch {
   indent: number;
@@ -84,8 +87,7 @@ function interruptsParagraph(line: string): boolean {
   if (FENCE_RE.test(line)) return true;
   if (HR_RE.test(line)) return true;
   if (QUOTE_RE.test(line)) return true;
-  const h = HEADING_RE.exec(line);
-  if (h !== null && (h[2] !== undefined || /^ {0,3}#{1,6}[ \t]*$/.test(line))) return true;
+  if (HEADING_RE.test(line)) return true;
   const l = listMatch(line);
   if (l !== null && (!l.ordered || /^1[.)]$/.test(l.marker))) return true;
   return false;
@@ -94,12 +96,6 @@ function interruptsParagraph(line: string): boolean {
 // ---------------------------------------------------------------------------------------------
 // Inline
 // ---------------------------------------------------------------------------------------------
-
-interface InlineState {
-  doc: Document;
-  /** Delimiters for which a closer search already reached the end of the text empty-handed. */
-  failed: Set<string>;
-}
 
 function isAlnumAt(s: string, i: number): boolean {
   if (i < 0 || i >= s.length) return false;
@@ -118,26 +114,31 @@ function runLength(s: string, i: number): number {
   return j - i;
 }
 
-/** Index just past the closing backtick run of exactly `n` ticks, searching from `from`; -1 if none. */
-function findCodeEnd(s: string, from: number, n: number, st: InlineState): number {
-  const key = "`" + String(n);
-  if (st.failed.has(key)) return -1;
-  let j = from;
-  while (j < s.length) {
-    const k = s.indexOf("`", j);
-    if (k === -1) break;
-    const len = runLength(s, k);
-    if (len === n) return k;
-    j = k + len;
+/** Index matching backtick runs in one pass, including openers with an escaped first tick. */
+function indexCodeClosers(s: string): Map<number, number> {
+  const closers = new Map<number, number>();
+  const nextRun = new Map<number, number>();
+  let end = s.length;
+  while (end > 0) {
+    const last = s.lastIndexOf("`", end - 1);
+    if (last === -1) break;
+    let start = last;
+    while (start > 0 && s.charAt(start - 1) === "`") start -= 1;
+    const length = last - start + 1;
+    const close = nextRun.get(length);
+    if (close !== undefined) closers.set(start, close);
+    if (length > 1 && s.charAt(start - 1) === "\\") {
+      const escapedClose = nextRun.get(length - 1);
+      if (escapedClose !== undefined) closers.set(start + 1, escapedClose);
+    }
+    nextRun.set(length, start);
+    end = start;
   }
-  st.failed.add(key);
-  return -1;
+  return closers;
 }
 
 /** Position of the closer of an emphasis-style delimiter, or -1. */
-function findCloser(s: string, from: number, ch: string, n: number, st: InlineState): number {
-  const key = ch + String(n);
-  if (st.failed.has(key)) return -1;
+function findCloser(s: string, from: number, ch: string, n: number, codeClosers: ReadonlyMap<number, number>): number {
   let j = from;
   while (j < s.length) {
     const c = s.charAt(j);
@@ -147,8 +148,7 @@ function findCloser(s: string, from: number, ch: string, n: number, st: InlineSt
     }
     if (c === "`") {
       const len = runLength(s, j);
-      const end = findCodeEnd(s, j + len, len, st);
-      j = end === -1 ? j + len : end + len;
+      j = (codeClosers.get(j) ?? j) + len;
       continue;
     }
     if (c === ch) {
@@ -162,7 +162,6 @@ function findCloser(s: string, from: number, ch: string, n: number, st: InlineSt
     }
     j += 1;
   }
-  st.failed.add(key);
   return -1;
 }
 
@@ -224,40 +223,55 @@ function parseDest(s: string, open: number): ParsedDest | null {
   return { url, title, end: j + 1 };
 }
 
-function countChar(s: string, ch: string): number {
-  let n = 0;
-  for (const c of s) if (c === ch) n += 1;
-  return n;
+function readWindowsPath(s: string, start: number): string | undefined {
+  const first = s.charAt(start);
+  const quoted = first === '"' || first === "'";
+  WINDOWS_PATH_PREFIX_RE.lastIndex = start + Number(quoted);
+  if (!WINDOWS_PATH_PREFIX_RE.test(s)) return undefined;
+  if (quoted) {
+    const close = s.indexOf(first, WINDOWS_PATH_PREFIX_RE.lastIndex);
+    if (close === -1 || s.slice(start, close).includes("\n")) return undefined;
+    return s.slice(start, close + 1);
+  }
+  WINDOWS_PATH_TAIL_RE.lastIndex = WINDOWS_PATH_PREFIX_RE.lastIndex;
+  WINDOWS_PATH_TAIL_RE.test(s);
+  return s.slice(start, WINDOWS_PATH_TAIL_RE.lastIndex);
 }
 
 /** Splits a bare-URL match into the link and the sentence punctuation that trails it. */
 function peelUrl(raw: string): { url: string; trailing: string } {
-  let url = raw;
-  let trailing = "";
-  for (;;) {
-    const last = url.slice(-1);
-    if (last === "") break;
-    if (".,!?;:'\"]*".includes(last)) {
-      // fallthrough to peel
-    } else if (last === ")") {
-      if (countChar(url, "(") >= countChar(url, ")")) break;
-    } else {
+  let end = raw.length;
+  let extraClosers: number | null = null;
+  while (end > 0) {
+    const last = raw.charAt(end - 1);
+    if (last === ")") {
+      if (extraClosers === null) {
+        extraClosers = 0;
+        for (const ch of raw) {
+          if (ch === ")") extraClosers += 1;
+          else if (ch === "(") extraClosers -= 1;
+        }
+      }
+      if (extraClosers <= 0) break;
+      extraClosers -= 1;
+    } else if (!".,!?;:'\"]*".includes(last)) {
       break;
     }
-    trailing = last + trailing;
-    url = url.slice(0, -1);
+    end -= 1;
   }
-  return { url, trailing };
+  return { url: raw.slice(0, end), trailing: raw.slice(end) };
 }
 
 function renderInline(
   container: HTMLElement,
   s: string,
-  st: InlineState,
+  doc: Document,
   depth: number,
   inLink: boolean,
 ): void {
-  const doc = st.doc;
+  const codeClosers = indexCodeClosers(s);
+  // A failed search describes only this string, never a parent or a nested label.
+  const failed = new Set<string>();
   let buf = "";
   const flush = (): void => {
     if (buf !== "") {
@@ -268,13 +282,22 @@ function renderInline(
   const wrap = (tag: "em" | "strong" | "del", cls: string, inner: string): HTMLElement => {
     const node = doc.createElement(tag);
     node.className = cls;
-    renderInline(node, inner, st, depth + 1, inLink);
+    renderInline(node, inner, doc, depth + 1, inLink);
     return node;
   };
 
   let i = 0;
   while (i < s.length) {
     const c = s.charAt(i);
+
+    if (!isAlnumAt(s, i - 1)) {
+      const path = readWindowsPath(s, i);
+      if (path !== undefined) {
+        buf += path;
+        i += path.length;
+        continue;
+      }
+    }
 
     if (c === "\\" && i + 1 < s.length && ESCAPABLE.includes(s.charAt(i + 1))) {
       buf += s.charAt(i + 1);
@@ -284,8 +307,8 @@ function renderInline(
 
     if (c === "`") {
       const n = runLength(s, i);
-      const end = findCodeEnd(s, i + n, n, st);
-      if (end === -1) {
+      const end = codeClosers.get(i);
+      if (end === undefined) {
         buf += s.slice(i, i + n);
         i += n;
         continue;
@@ -303,7 +326,7 @@ function renderInline(
       continue;
     }
 
-    if (c === "h" && !inLink && !isAlnumAt(s, i - 1)) {
+    if ((c === "h" || c === "H") && !inLink && !isAlnumAt(s, i - 1)) {
       BARE_URL_RE.lastIndex = i;
       const m = BARE_URL_RE.exec(s);
       if (m !== null) {
@@ -336,7 +359,7 @@ function renderInline(
             a.rel = "noopener noreferrer";
             a.target = "_blank";
             if (dest.title !== null && dest.title !== "") a.title = dest.title;
-            renderInline(a, label, st, depth + 1, true);
+            renderInline(a, label, doc, depth + 1, true);
             container.appendChild(a);
           } else {
             // A refused scheme (javascript:, data:, ...) or a relative target stays literal text.
@@ -359,7 +382,8 @@ function renderInline(
         !isSpaceAt(s, i + n) &&
         (c !== "_" || !isAlnumAt(s, i - 1));
       if (openOk) {
-        const closer = findCloser(s, i + n, c, n, st);
+        const key = c + String(n);
+        const closer = failed.has(key) ? -1 : findCloser(s, i + n, c, n, codeClosers);
         if (closer !== -1) {
           const inner = s.slice(i + n, closer);
           flush();
@@ -375,6 +399,7 @@ function renderInline(
           i = closer + n;
           continue;
         }
+        failed.add(key);
       }
       buf += s.slice(i, i + run);
       i += run;
@@ -393,19 +418,17 @@ function renderInline(
 
 interface BlockCtx {
   doc: Document;
-  inline: InlineState;
 }
 
 function appendInline(container: HTMLElement, text: string, ctx: BlockCtx): void {
-  // One failure memo per rendered run keeps closer searches linear.
-  ctx.inline.failed = new Set<string>();
-  renderInline(container, text, ctx.inline, 0, false);
+  renderInline(container, text, ctx.doc, 0, false);
 }
 
 function splitRow(line: string): string[] {
   let s = line.trim();
   if (s.startsWith("|")) s = s.slice(1);
   if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const codeClosers = indexCodeClosers(s);
   const cells: string[] = [];
   let cur = "";
   let i = 0;
@@ -416,19 +439,8 @@ function splitRow(line: string): string[] {
       i += 2;
     } else if (c === "`") {
       const n = runLength(s, i);
-      let j = i + n;
-      let end = -1;
-      while (j < s.length) {
-        const k = s.indexOf("`", j);
-        if (k === -1) break;
-        const len = runLength(s, k);
-        if (len === n) {
-          end = k;
-          break;
-        }
-        j = k + len;
-      }
-      if (end === -1) {
+      const end = codeClosers.get(i);
+      if (end === undefined) {
         cur += s.slice(i, i + n);
         i += n;
       } else {
@@ -453,8 +465,10 @@ function isTableStart(lines: string[], i: number): boolean {
   const delim = lines[i + 1];
   if (head === undefined || delim === undefined) return false;
   if (!head.includes("|") || !delim.includes("-")) return false;
-  if (!TABLE_DELIM_RE.test(delim)) return false;
-  return splitRow(head).length === splitRow(delim).length;
+  const dividers = splitRow(delim);
+  if (!dividers.every((cell) => TABLE_DIVIDER_RE.test(cell))) return false;
+  const columns = splitRow(head).length;
+  return columns <= MAX_TABLE_COLUMNS && columns === dividers.length;
 }
 
 function renderTable(container: HTMLElement, lines: string[], start: number, ctx: BlockCtx): number {
@@ -471,12 +485,19 @@ function renderTable(container: HTMLElement, lines: string[], start: number, ctx
   table.className = "wx-srv-md-table";
   const makeRow = (cells: string[], tag: "th" | "td"): HTMLTableRowElement => {
     const tr = doc.createElement("tr");
-    for (let c = 0; c < head.length; c += 1) {
+    const count = Math.min(cells.length, head.length);
+    for (let c = 0; c < count; c += 1) {
       const cell = doc.createElement(tag);
       const align = aligns[c] ?? "";
       cell.className = align === "" ? "wx-srv-md-cell" : `wx-srv-md-cell wx-srv-md-align-${align}`;
       appendInline(cell, cells[c] ?? "", ctx);
       tr.appendChild(cell);
+    }
+    if (count < head.length) {
+      const padding = doc.createElement("td");
+      padding.className = "wx-srv-md-cell";
+      padding.colSpan = head.length - count;
+      tr.appendChild(padding);
     }
     return tr;
   };
@@ -487,7 +508,7 @@ function renderTable(container: HTMLElement, lines: string[], start: number, ctx
   let i = start + 2;
   while (i < lines.length) {
     const line = lines[i] ?? "";
-    if (isBlank(line) || !line.includes("|")) break;
+    if (isBlank(line) || interruptsParagraph(line) || listMatch(line) !== null) break;
     tbody.appendChild(makeRow(splitRow(line), "td"));
     i += 1;
   }
@@ -531,6 +552,12 @@ function renderList(
         let j = i;
         while (j < lines.length && isBlank(lines[j] ?? "")) j += 1;
         const next = lines[j];
+        if (next !== undefined) {
+          const nested = listMatch(next);
+          if (nested !== null && nested.indent - base >= 2) {
+            childStripIndent = Math.min(childStripIndent, nested.indent);
+          }
+        }
         if (next !== undefined && indentWidth(next) >= childStripIndent) {
           for (let k = i; k < j; k += 1) itemLines.push("");
           i = j;
@@ -598,12 +625,22 @@ function parseBlocks(
 ): void {
   const doc = ctx.doc;
   let i = 0;
+  let blankLines: string[] = [];
+  let atStart = true;
+  let lastParagraph = null as HTMLElement | null;
   while (i < lines.length) {
     const line = lines[i] ?? "";
     if (isBlank(line)) {
+      blankLines.push(line);
       i += 1;
       continue;
     }
+    const pendingBlanks = blankLines;
+    const wasAtStart = atStart;
+    const prevParagraph: HTMLElement | null = lastParagraph;
+    blankLines = [];
+    atStart = false;
+    lastParagraph = null;
 
     const fence = FENCE_RE.exec(line);
     if (fence !== null) {
@@ -633,7 +670,8 @@ function parseBlocks(
       const level = (heading[1] ?? "#").length;
       const h = doc.createElement(`h${String(Math.min(level + 3, 6))}` as "h4" | "h5" | "h6");
       h.className = `wx-srv-md-heading wx-srv-md-h${String(level)}`;
-      appendInline(h, heading[2] ?? "", ctx);
+      const text = (heading[2] ?? "").trimEnd().replace(/(?:^|[ \t])#+$/, "").trimEnd();
+      appendInline(h, text, ctx);
       container.appendChild(h);
       i += 1;
       continue;
@@ -687,10 +725,27 @@ function parseBlocks(
       para.push(next);
       i += 1;
     }
+    if (prevParagraph !== null) {
+      prevParagraph.appendChild(doc.createTextNode("\n" + pendingBlanks.map((b) => b + "\n").join("")));
+      appendInline(prevParagraph, para.join("\n"), ctx);
+      lastParagraph = prevParagraph;
+      continue;
+    }
     const p = doc.createElement("p");
     p.className = "wx-srv-md-p";
+    if (wasAtStart && pendingBlanks.length > 0) {
+      p.appendChild(doc.createTextNode(pendingBlanks.map((b) => b + "\n").join("")));
+    }
     appendInline(p, para.join("\n"), ctx);
     container.appendChild(p);
+    lastParagraph = p;
+  }
+  if (blankLines.length > 0) {
+    if (lastParagraph !== null) {
+      lastParagraph.appendChild(doc.createTextNode("\n" + blankLines.join("\n")));
+    } else if (container.childNodes.length === 0) {
+      container.appendChild(doc.createTextNode(blankLines.join("\n")));
+    }
   }
 }
 
@@ -701,6 +756,6 @@ export function renderServerMarkdownInto(
   documentRef: Document = container.ownerDocument,
 ): void {
   const text = source.replace(/\r\n?/g, "\n");
-  const ctx: BlockCtx = { doc: documentRef, inline: { doc: documentRef, failed: new Set<string>() } };
+  const ctx: BlockCtx = { doc: documentRef };
   parseBlocks(container, text.split("\n"), 0, 0, ctx);
 }
