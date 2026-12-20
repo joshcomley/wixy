@@ -167,6 +167,20 @@ describe("server markdown", () => {
     expect(anchor?.querySelector("code")?.textContent).toBe("]");
   });
 
+  it("keeps a Markdown link intact inside emphasis when its label or destination contains delimiters", () => {
+    const url = "https://example.com/search?pattern=**";
+    const el = render(`**See [the **search** results](${url})**`);
+    const anchor = el.querySelector("strong > a");
+    expect(anchor?.getAttribute("href")).toBe(url);
+    expect(anchor?.textContent).toBe("the search results");
+    expect(anchor?.querySelector("strong")?.textContent).toBe("search");
+
+    const t0 = performance.now();
+    const unclosed = "*a **b ***c _d __e ___f ~~g " + "[".repeat(1500);
+    expect(render(unclosed).textContent).toBe(unclosed);
+    expect(performance.now() - t0).toBeLessThan(400);
+  });
+
   it("never produces markup from hostile text", () => {
     const el = render("<img src=x onerror=alert(1)> <script>x</script> **<b>hi</b>**");
     expect(el.querySelector("img,script,b")).toBeNull();
