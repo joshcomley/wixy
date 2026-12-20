@@ -68,7 +68,7 @@ function fakeServer(handlers: {
   };
 }
 
-function make(server: ReturnType<typeof fakeServer>, extra: { onLocked?: () => void } = {}) {
+function make(server: ReturnType<typeof fakeServer>, extra: Partial<Parameters<typeof createLiveVoiceUploader>[0]> = {}) {
   return createLiveVoiceUploader({
     fetch: server.fetch,
     mimeType: "audio/webm",
@@ -117,6 +117,18 @@ describe("live voice uploader (spec/server-chat/06 §2.3)", () => {
     await vi.waitFor(() => expect(server.puts()).toHaveLength(2));
     expect(server.calls.some((c) => c.path.endsWith("/complete"))).toBe(false);
     await uploader.finish();
+  });
+
+  it("supersedes a provisional chunk gap with an explicitly empty final gap list", async () => {
+    const server = fakeServer();
+    const uploader = make(server, { getGaps: () => [[15_000, 15_001]] });
+    uploader.push(blob("a"), 0, 15_000);
+    await vi.waitFor(() => expect(server.puts()).toHaveLength(1));
+    expect(new URL(server.puts()[0]!, "https://example.test").searchParams.get("gaps")).toBe("[[15000,15001]]");
+
+    await uploader.finish([]);
+
+    expect(JSON.parse(server.calls.at(-1)?.body ?? "{}")).toEqual({ chunkCount: 1, gaps: [] });
   });
 
   it("retries a slice that hit a transient error, without reordering", async () => {

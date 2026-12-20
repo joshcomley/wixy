@@ -49,6 +49,7 @@ from wixy_server.livechat.notifier import LiveChatNotifier
 from wixy_server.livechat.processing import (
     _STALL_S,
     _VOICE_CEILING_S,
+    VOICE_TIMELINE_FILTER,
     MediaProcessingError,
     _creationflags,
     _demuxer_for,
@@ -389,6 +390,8 @@ class Decoder:
             "1",
             "-ar",
             str(RATE),
+            "-af",
+            VOICE_TIMELINE_FILTER,
             "-flush_packets",
             "1",
             "-f",

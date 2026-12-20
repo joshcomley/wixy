@@ -197,6 +197,134 @@ afterEach(() => {
 });
 
 describe("Web Audio bridge (rule 2)", () => {
+  it("falls back to the microphone when resuming the context stays pending", async () => {
+    const w = world({ ctxState: "suspended" });
+    w.ctx.resume.mockImplementation(() => new Promise<void>(() => {}));
+    const { recorder } = make(w);
+    const starting = recorder.start();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(recorder.state).toBe("recording");
+    expect(w.ctx.close).toHaveBeenCalledOnce();
+    expect(FakeRecorder.streams[0]).not.toBe(w.ctx.destinationStream);
+    await starting;
+    recorder.cancel();
+  });
+
+  it("keeps a late microphone from a cancelled note out of the next note", async () => {
+    const w = world();
+    const { recorder } = make(w, { audioContext: () => new FakeContext(w.audio) });
+    await recorder.start();
+    const staleTrack = new FakeTrack(w.log, "stale");
+    let returnStaleTrack!: (stream: MediaStream) => void;
+    w.gum.mockImplementationOnce(() => new Promise<MediaStream>((resolve) => {
+      returnStaleTrack = resolve;
+    }));
+    w.tracks[0]!.fire("ended");
+    recorder.cancel();
+    await recorder.start();
+
+    returnStaleTrack(new FakeStream(staleTrack) as unknown as MediaStream);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(staleTrack.stopped).toBe(true);
+    recorder.cancel();
+    expect(w.tracks[1]!.stopped).toBe(true);
+  });
+
+  it("leaves a quiet but nonzero microphone connected", async () => {
+    const w = world();
+    w.audio.level = 5e-8;
+    const { recorder } = make(w);
+    await recorder.start();
+
+    await vi.advanceTimersByTimeAsync(7_500);
+
+    expect(w.gum).toHaveBeenCalledOnce();
+    expect(recorder.gaps).toEqual([]);
+    recorder.cancel();
+  });
+
+  it("keeps an open gap when a suspended analyser still has the previous track's sound", async () => {
+    const w = world();
+    const { recorder } = make(w);
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    w.ctx.state = "suspended";
+    w.ctx.resumable = false;
+    w.tracks[0]!.fire("ended");
+
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(lastStatus(w).cutout).toBe(true);
+    recorder.cancel();
+  });
+
+  it("waits for replacement samples when the previous analyser still has sound", async () => {
+    const w = world();
+    const replacementAudio = { level: 0 };
+    const replacementAnalyser = new FakeContext(replacementAudio).createAnalyser();
+    vi.spyOn(w.ctx, "createAnalyser")
+      .mockReturnValueOnce(w.ctx.createAnalyser())
+      .mockReturnValue(replacementAnalyser);
+    const { recorder } = make(w);
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    w.tracks[0]!.fire("ended");
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(lastStatus(w).cutout).toBe(true);
+    replacementAudio.level = 0.2;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(lastStatus(w).cutout).toBe(false);
+    recorder.cancel();
+  });
+
+  it("keeps the recording time when the browser stops a direct recording after track loss", async () => {
+    const w = world();
+    const { recorder, stops } = make(w, { audioContext: () => null });
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    w.tracks[0]!.fire("ended");
+    FakeRecorder.last.stop();
+
+    expect(stops[0]?.durationMs).toBe(3_000);
+    expect(stops[0]?.blob.size).toBeGreaterThan(0);
+  });
+
+  it("keeps the final audio blob delivered after a terminal recorder error", async () => {
+    const w = world();
+    const { recorder, stops } = make(w, { audioContext: () => null });
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    const media = FakeRecorder.last;
+    media.state = "inactive";
+    media.onerror?.(new Event("error"));
+    media.ondataavailable?.({ data: new Blob(["final audio"]) } as BlobEvent);
+    media.onstop?.();
+
+    expect(stops).toHaveLength(1);
+    expect(stops[0]?.durationMs).toBe(3_000);
+    expect(await stops[0]?.blob.text()).toBe("final audio");
+  });
+
+  it("ends a direct recording's gap at the pause when the microphone unmutes during it", async () => {
+    const w = world();
+    const { recorder, stops } = make(w, { audioContext: () => null });
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    w.tracks[0]!.fire("mute");
+    await vi.advanceTimersByTimeAsync(1_000);
+    recorder.pause();
+    w.tracks[0]!.fire("unmute");
+    recorder.resume();
+    await vi.advanceTimersByTimeAsync(2_000);
+    recorder.stop();
+
+    expect(stops[0]?.gaps).toEqual([[3_000, 4_000]]);
+  });
+
   it("records through a MediaStreamDestination while the AudioContext runs", async () => {
     const w = world();
     const { recorder } = make(w);
@@ -328,6 +456,26 @@ describe("a dead microphone (rule 1)", () => {
     await vi.advanceTimersByTimeAsync(4_500);
     expect(w.gum.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(w.log.slice(0, 5)).toEqual(["gum", "stop:t0", "gum", "stop:t1", "gum"]);
+    recorder.cancel();
+  });
+
+  it("keeps a replacement microphone through pause and gives it four recorded seconds to produce sound", async () => {
+    const w = world();
+    const { recorder } = make(w);
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    w.audio.level = 0;
+    w.tracks[0]!.fire("ended");
+    await vi.advanceTimersByTimeAsync(1_000);
+    recorder.pause();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    recorder.resume();
+    await vi.advanceTimersByTimeAsync(2_750);
+    expect(w.gum).toHaveBeenCalledTimes(2);
+    expect(w.tracks[1]?.stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(w.gum).toHaveBeenCalledTimes(3);
     recorder.cancel();
   });
 

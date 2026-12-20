@@ -188,6 +188,19 @@ describe("microphone gap banner", () => {
     view.teardown();
   });
 
+  it("keeps unchanged text in the live region as microphone samples arrive", async () => {
+    createServerLiveUploader.mockReturnValue(fakeLive());
+    const view = await mount();
+    await startRecording(view);
+    options().onMicStatus?.({ cutout: true, gaps: [[1000, 1500]], level: 0 });
+    const announcement = banner(view).firstChild;
+
+    options().onMicStatus?.({ cutout: true, gaps: [[1000, 1750]], level: 0 });
+
+    expect(banner(view).firstChild).toBe(announcement);
+    view.teardown();
+  });
+
   it("gives the live uploader a way to read the gaps, and finishes with the final ones", async () => {
     const live = fakeLive();
     createServerLiveUploader.mockReturnValue(live);
@@ -239,6 +252,21 @@ describe("microphone gap banner", () => {
     h.gaps = [];
     await startRecording(view);
     expect(banner(view).hidden).toBe(true);
+    view.teardown();
+  });
+
+  it("summarizes an unrecovered dropout while the finished note waits to be sent", async () => {
+    createServerLiveUploader.mockReturnValue(fakeLive());
+    sendMessage.mockResolvedValue({ ok: false, kind: "unavailable" } as SendMessageResult);
+    const view = await mount();
+    await startRecording(view);
+    h.gaps = [[96_000, 100_000]];
+    options().onMicStatus?.({ cutout: true, gaps: h.gaps, level: 0 });
+
+    recordButton(view).click();
+    await flush();
+    expect(banner(view).hidden).toBe(false);
+    expect(banner(view).textContent).toBe("Microphone cut out at 1:36 (4s gap)");
     view.teardown();
   });
 

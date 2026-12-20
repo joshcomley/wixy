@@ -104,7 +104,8 @@ with Open Graph tags), `GET /assets/{name}`, `GET /api/bank`, `GET|POST /api/pac
   anonymous flood cannot starve the private chat. `/assets` and `/media` are served by
   `adventure_public/files.PooledFileResponse`, a `FileResponse` (same headers: `Content-Length`,
   `Last-Modified`, `ETag`, `Accept-Ranges`, byte ranges; no 304 handling, as before) whose file reads run on that
-  budget. (The runner's and the picture job's own store calls stay on the default pool: they are bounded by the
+  budget even when the ASGI server supports `http.response.pathsend`. (The runner's and the picture job's own
+  store calls stay on the default pool: they are bounded by the
   research budget, not by visitor request count.)
 - **Settled-pack cache** (`PublicPackStore.get_with_pictures`): a pack that can no longer change on its own
   (`ready` with its pictures `done`/`failed`; or `failed` until its `next_try_at`) is read from memory, one entry

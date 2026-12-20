@@ -906,7 +906,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     micLevel.style.setProperty("--wx-srv-mic-level", "0");
     micLevel.classList.remove("wx-srv-mic-level--cutout");
   }
-  function showMicStatus(status: VoiceMicStatus): void {
+  function showMicStatus(status: VoiceMicStatus, finished = false): void {
     micLevel.style.setProperty("--wx-srv-mic-level", status.level.toFixed(2));
     micLevel.classList.toggle("wx-srv-mic-level--cutout", status.cutout);
     const gaps = status.gaps;
@@ -923,12 +923,13 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       text = gaps.length === 1
         ? `Microphone cut out at ${formatVoiceTime(last[0])} — reconnecting…`
         : `Microphone cut out again at ${formatVoiceTime(last[0])} — reconnecting… (${gaps.length} gaps)`;
-    } else if (gaps.length === 1) {
-      text = `Microphone cut out at ${formatVoiceTime(last[0])} (${lostS}s gap) — ${paused ? "reconnected, paused" : "reconnected & recording"}`;
     } else {
-      text = `Microphone cut out ${gaps.length} times (${lostS}s lost) — ${paused ? "reconnected, paused" : "reconnected & recording"}`;
+      text = gaps.length === 1
+        ? `Microphone cut out at ${formatVoiceTime(last[0])} (${lostS}s gap)`
+        : `Microphone cut out ${gaps.length} times (${lostS}s lost)`;
+      if (!finished) text += paused ? " — reconnected, paused" : " — reconnected & recording";
     }
-    micGapBanner.textContent = text;
+    if (micGapBanner.textContent !== text) micGapBanner.textContent = text;
     micGapBanner.classList.toggle("wx-srv-mic-gap-banner--cutout", status.cutout);
     micGapBanner.hidden = false;
   }
@@ -1508,6 +1509,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           updateRecorderUi();
           return;
         }
+        const gaps = recording.gaps ?? [];
+        showMicStatus({ cutout: false, gaps, level: 0 }, true);
         // MediaRecorder may add codec parameters (for example
         // `audio/webm;codecs=opus`), while §5.5's declared-MIME allowlist is
         // the container type (`audio/webm`). The bytes are still sniffed and
@@ -1530,7 +1533,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           wyrSeq: send !== null ? send.wyrSeq : chatTargetNow(),
           live,
           liveMessage: send?.message ?? null,
-          gaps: recording.gaps ?? [],
+          gaps,
         };
         void sendVoiceNote();
         updateRecorderUi();

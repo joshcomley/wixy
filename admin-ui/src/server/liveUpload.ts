@@ -324,10 +324,10 @@ export function createLiveVoiceUploader(opts: LiveVoiceUploaderOptions): LiveVoi
     } catch {
       gaps = undefined;
     }
-    return gaps !== undefined && gaps.length > 0 ? { gaps } : {};
+    return gaps === undefined ? {} : { gaps };
   }
 
-  async function complete(id: string, gaps: readonly VoiceGap[]): Promise<UploadAttachment | null> {
+  async function complete(id: string, gaps: readonly VoiceGap[] | undefined): Promise<UploadAttachment | null> {
     const chunkCount = slices.length;
     for (let attempt = 0; attempt < MAX_COMPLETE_ATTEMPTS; attempt += 1) {
       let response: Response;
@@ -335,7 +335,7 @@ export function createLiveVoiceUploader(opts: LiveVoiceUploaderOptions): LiveVoi
         response = await opts.fetch(`${endpoint}/${id}/complete`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chunkCount, ...(gaps.length > 0 ? { gaps } : {}) }),
+          body: JSON.stringify({ chunkCount, gaps }),
         });
       } catch (error) {
         if (error instanceof ServerLockedError) throw error;
@@ -464,7 +464,7 @@ export function createLiveVoiceUploader(opts: LiveVoiceUploaderOptions): LiveVoi
       if (lockedError !== null) throw lockedError;
       if (phase() !== "open") return null;
       const id = remoteId;
-      const finalGaps = gaps ?? currentGaps().gaps ?? [];
+      const finalGaps = gaps ?? currentGaps().gaps;
       const result = id === null ? null : await complete(id, finalGaps);
       if (result === null) {
         fail();

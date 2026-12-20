@@ -32,10 +32,10 @@ export function normalizeGaps(
   return merged;
 }
 
-/** The accessible name of a waveform: the base name, plus up to three gap ranges (or a count). */
-export function waveformLabel(base: string, gaps: readonly GapRange[]): string {
+/** The accessible name of a waveform: name each gap within the limit, or give the count. */
+export function waveformLabel(base: string, gaps: readonly GapRange[], maxNamedGaps = 3): string {
   if (gaps.length === 0) return base;
-  if (gaps.length > 3) return `${base} — ${gaps.length} audio gaps`;
+  if (gaps.length > maxNamedGaps) return `${base} — ${gaps.length} audio gaps`;
   const ranges = gaps.map(([start, end]) => `${formatVoiceTime(start)} to ${formatVoiceTime(end)}`);
   return `${base} — audio ${gaps.length === 1 ? "gap" : "gaps"} ${ranges.join(", ")}`;
 }
