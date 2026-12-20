@@ -1508,7 +1508,7 @@ class TestRescueSwap:
         seed = bank.items[40]  # a protein-role item
         seq = ready_round(store, bank, CookoutSetup(fridge_seed_id=seed.id))
         round_, _ = propose(store, bank, seq, seed.id)
-        assert {bank.ingredient(s["id"]).role for s in round_.swap_pair} == {seed.role}  # type: ignore[union-attr,union-attr]
+        assert {bank.ingredient(s["id"]).role for s in round_.swap_pair} == {seed.role}  # type: ignore[union-attr]
 
     def test_swapping_a_pickable_staple_forbids_it_in_generation_two(
         self, store: LiveChatStore, bank: FakeBank

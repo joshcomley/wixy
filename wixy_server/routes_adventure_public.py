@@ -104,6 +104,7 @@ def pack_view(
     as `failed` with a plain message and `canRetry: false`, so the client does not loop."""
     available = service.runner.available
     base: dict[str, Any] = {"code": destination.code, "destinationId": destination.destination.id}
+    view: dict[str, Any]
     if stored is None:
         if not available:
             view = {

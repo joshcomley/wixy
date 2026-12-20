@@ -11,7 +11,7 @@ import sys
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -1095,24 +1095,27 @@ def test_render_only_then_check_later(mods: dict[str, ModuleType], tmp_path: Pat
     judge = FakeJudge(levels, {k.lower(): s.name for k, s in subjects.items()})
 
     def go(render_only: bool) -> dict[str, int]:
-        return asyncio.run(
-            im.run_pipeline(
-                sorted(subjects),
-                subjects,
-                work,
-                comfy,
-                lambda: {},
-                judge,
-                c.HAIKU,
-                c.HAIKU,
-                c.SOL,
-                c.OPUS,
-                chunk_size=3,
-                review_path=tmp_path / "rev.json",
-                rng=random.Random(4),
-                sleep=lambda _s: None,
-                render_only=render_only,
-            )
+        return cast(
+            dict[str, int],
+            asyncio.run(
+                im.run_pipeline(
+                    sorted(subjects),
+                    subjects,
+                    work,
+                    comfy,
+                    lambda: {},
+                    judge,
+                    c.HAIKU,
+                    c.HAIKU,
+                    c.SOL,
+                    c.OPUS,
+                    chunk_size=3,
+                    review_path=tmp_path / "rev.json",
+                    rng=random.Random(4),
+                    sleep=lambda _s: None,
+                    render_only=render_only,
+                )
+            ),
         )
 
     first = go(True)
@@ -1160,24 +1163,27 @@ def _round(
     **mode: bool,
 ) -> dict[str, int]:
     im, c = mods["images"], mods["check"]
-    return asyncio.run(
-        im.run_pipeline(
-            sorted(subjects),
-            subjects,
-            work,
-            comfy,
-            lambda: {},
-            judge,
-            c.HAIKU,
-            c.HAIKU,
-            c.SOL,
-            c.OPUS,
-            chunk_size=3,
-            review_path=tmp_path / "rev.json",
-            rng=random.Random(4),
-            sleep=lambda _s: None,
-            **mode,
-        )
+    return cast(
+        dict[str, int],
+        asyncio.run(
+            im.run_pipeline(
+                sorted(subjects),
+                subjects,
+                work,
+                comfy,
+                lambda: {},
+                judge,
+                c.HAIKU,
+                c.HAIKU,
+                c.SOL,
+                c.OPUS,
+                chunk_size=3,
+                review_path=tmp_path / "rev.json",
+                rng=random.Random(4),
+                sleep=lambda _s: None,
+                **mode,
+            )
+        ),
     )
 
 
@@ -1317,24 +1323,27 @@ def test_check_only_checks_several_batches_at_once(
     judge = _OverlapJudge(inner)
 
     def run(**mode: Any) -> dict[str, int]:
-        return asyncio.run(
-            im.run_pipeline(
-                sorted(subjects),
-                subjects,
-                work,
-                comfy,
-                lambda: {},
-                judge,
-                c.HAIKU,
-                c.HAIKU,
-                c.SOL,
-                c.OPUS,
-                chunk_size=2,
-                review_path=tmp_path / "rev.json",
-                rng=random.Random(4),
-                sleep=lambda _s: None,
-                **mode,
-            )
+        return cast(
+            dict[str, int],
+            asyncio.run(
+                im.run_pipeline(
+                    sorted(subjects),
+                    subjects,
+                    work,
+                    comfy,
+                    lambda: {},
+                    judge,
+                    c.HAIKU,
+                    c.HAIKU,
+                    c.SOL,
+                    c.OPUS,
+                    chunk_size=2,
+                    review_path=tmp_path / "rev.json",
+                    rng=random.Random(4),
+                    sleep=lambda _s: None,
+                    **mode,
+                )
+            ),
         )
 
     run(render_only=True)
@@ -1541,24 +1550,27 @@ def test_one_slow_batch_does_not_hold_the_other_lanes_idle(
     judge = _OverlapJudge(inner, slow_tag="b1-")
 
     def run(**mode: Any) -> dict[str, int]:
-        return asyncio.run(
-            im.run_pipeline(
-                sorted(subjects),
-                subjects,
-                work,
-                comfy,
-                lambda: {},
-                judge,
-                c.HAIKU,
-                c.HAIKU,
-                c.SOL,
-                c.OPUS,
-                chunk_size=2,
-                review_path=tmp_path / "rev.json",
-                rng=random.Random(4),
-                sleep=lambda _s: None,
-                **mode,
-            )
+        return cast(
+            dict[str, int],
+            asyncio.run(
+                im.run_pipeline(
+                    sorted(subjects),
+                    subjects,
+                    work,
+                    comfy,
+                    lambda: {},
+                    judge,
+                    c.HAIKU,
+                    c.HAIKU,
+                    c.SOL,
+                    c.OPUS,
+                    chunk_size=2,
+                    review_path=tmp_path / "rev.json",
+                    rng=random.Random(4),
+                    sleep=lambda _s: None,
+                    **mode,
+                )
+            ),
         )
 
     run(render_only=True)
@@ -1578,25 +1590,28 @@ def test_a_batch_whose_run_fails_to_start_is_retried(
     judge = _OverlapJudge(FakeJudge(levels, {k: s.name for k, s in subjects.items()}), fail_first=2)
 
     def run(**mode: Any) -> dict[str, int]:
-        return asyncio.run(
-            im.run_pipeline(
-                sorted(subjects),
-                subjects,
-                work,
-                comfy,
-                lambda: {},
-                judge,
-                c.HAIKU,
-                c.HAIKU,
-                c.SOL,
-                c.OPUS,
-                chunk_size=4,
-                review_path=tmp_path / "rev.json",
-                rng=random.Random(4),
-                sleep=lambda _s: None,
-                retry_wait_s=0.0,
-                **mode,
-            )
+        return cast(
+            dict[str, int],
+            asyncio.run(
+                im.run_pipeline(
+                    sorted(subjects),
+                    subjects,
+                    work,
+                    comfy,
+                    lambda: {},
+                    judge,
+                    c.HAIKU,
+                    c.HAIKU,
+                    c.SOL,
+                    c.OPUS,
+                    chunk_size=4,
+                    review_path=tmp_path / "rev.json",
+                    rng=random.Random(4),
+                    sleep=lambda _s: None,
+                    retry_wait_s=0.0,
+                    **mode,
+                )
+            ),
         )
 
     run(render_only=True)
@@ -1615,25 +1630,28 @@ def test_a_batch_that_fails_for_good_does_not_drop_the_others_results(
     judge = _OverlapJudge(inner, fail_tag="b1-")  # the first batch can never be checked
 
     def run(**mode: Any) -> dict[str, int]:
-        return asyncio.run(
-            im.run_pipeline(
-                sorted(subjects),
-                subjects,
-                work,
-                comfy,
-                lambda: {},
-                judge,
-                c.HAIKU,
-                c.HAIKU,
-                c.SOL,
-                c.OPUS,
-                chunk_size=2,
-                review_path=tmp_path / "rev.json",
-                rng=random.Random(4),
-                sleep=lambda _s: None,
-                retry_wait_s=0.0,
-                **mode,
-            )
+        return cast(
+            dict[str, int],
+            asyncio.run(
+                im.run_pipeline(
+                    sorted(subjects),
+                    subjects,
+                    work,
+                    comfy,
+                    lambda: {},
+                    judge,
+                    c.HAIKU,
+                    c.HAIKU,
+                    c.SOL,
+                    c.OPUS,
+                    chunk_size=2,
+                    review_path=tmp_path / "rev.json",
+                    rng=random.Random(4),
+                    sleep=lambda _s: None,
+                    retry_wait_s=0.0,
+                    **mode,
+                )
+            ),
         )
 
     run(render_only=True)

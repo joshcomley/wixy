@@ -1347,7 +1347,7 @@ class TestNoLiveBatchPointsInLogs:
     def _assert_no_points_in(caplog: pytest.LogCaptureFixture) -> None:
         lines = [record.getMessage() for record in caplog.records]
         for record in caplog.records:
-            if record.exc_info is not None:
+            if isinstance(record.exc_info, tuple):
                 lines.append(str(record.exc_info[1]))
         text = "\n".join(lines)
         for needle in ("1234, 5678", "1234,5678", "2345, 6789", "3456, 7890"):
