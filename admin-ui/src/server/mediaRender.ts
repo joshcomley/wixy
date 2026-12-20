@@ -5,6 +5,7 @@ import { HEARD_THRESHOLD } from "./heardStore";
 import type { LiveVoiceHub } from "./liveVoice/hub";
 import { disposeLiveVoice, renderLiveVoice } from "./liveVoice/bubble";
 import { isTranscribableVoice, renderTranscriptBlock, type TranscriptionContext } from "./transcript";
+import { normalizeGaps, waveformLabel } from "./voiceGaps";
 
 export type AttachmentKind = "photo" | "video" | "voice";
 /** `live`: a voice note still being recorded (spec/server-chat/07-live-voice-notes.md §6.1). */
@@ -32,6 +33,8 @@ export interface Attachment {
   readonly height: number | null;
   readonly durationS: number | null;
   readonly peaks: readonly number[] | null;
+  /** A voice note's microphone dropouts, `[[startMs, endMs], ...]` (integer ms), or null/absent for none. */
+  readonly gaps?: readonly (readonly [number, number])[] | null;
   readonly urls: {
     readonly full?: string;
     readonly thumb?: string;
@@ -244,7 +247,12 @@ function renderVoice(
   playButton.className = "wx-srv-voice-play";
   playButton.setAttribute("aria-label", "Play voice note");
   playButton.innerHTML = PLAY_ICON;
-  const waveform = renderWaveform(attachment.peaks ?? [], documentRef);
+  const waveform = renderWaveform(
+    attachment.peaks ?? [],
+    documentRef,
+    Math.round((attachment.durationS ?? 0) * 1000),
+    attachment.gaps,
+  );
   const backButton = renderSkipButton(documentRef, "back");
   const forwardButton = renderSkipButton(documentRef, "forward");
   const scrub = documentRef.createElement("div");
@@ -499,10 +507,19 @@ function wireSkipButton(
   });
 }
 
-function renderWaveform(peaks: readonly number[], documentRef: Document): HTMLElement {
+/** One bar's width of the 64-bucket waveform, as a share of it: a dropout is never thinner. */
+const MIN_GAP_BLOCK_PCT = 100 / 64;
+
+function renderWaveform(
+  peaks: readonly number[],
+  documentRef: Document,
+  durationMs: number,
+  rawGaps: readonly (readonly [number, number])[] | null | undefined,
+): HTMLElement {
   const waveform = documentRef.createElement("div");
   waveform.className = "wx-srv-voice-waveform";
-  waveform.setAttribute("aria-label", "Voice note waveform");
+  const gaps = durationMs > 0 ? normalizeGaps(rawGaps, durationMs) : [];
+  waveform.setAttribute("aria-label", waveformLabel("Voice note waveform", gaps));
   waveform.setAttribute("role", "img");
   for (const peak of peaks) {
     const bar = documentRef.createElement("span");
@@ -510,6 +527,18 @@ function renderWaveform(peaks: readonly number[], documentRef: Document): HTMLEl
     const height = Math.max(0.08, Math.min(1, Number.isFinite(peak) ? Math.abs(peak) : 0.08));
     bar.style.setProperty("--wx-srv-wave-height", String(height));
     waveform.appendChild(bar);
+  }
+  // One opaque red block per microphone dropout, laid over the bars it replaced.
+  for (const [startMs, endMs] of gaps) {
+    const block = documentRef.createElement("span");
+    block.className = "wx-srv-voice-gap-block";
+    block.setAttribute("aria-hidden", "true");
+    const leftPct = (startMs / durationMs) * 100;
+    const rawWidthPct = ((endMs - startMs) / durationMs) * 100;
+    const widthPct = Math.min(100 - leftPct, Math.max(MIN_GAP_BLOCK_PCT, rawWidthPct));
+    block.style.left = `${leftPct}%`;
+    block.style.width = `${widthPct}%`;
+    waveform.appendChild(block);
   }
   return waveform;
 }

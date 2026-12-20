@@ -770,6 +770,11 @@ def process_voice(src: Path, *, output_dir: Path, ffmpeg: str, ffprobe: str) -> 
         "-vn",
         "-ac",
         "1",
+        # A capture stall leaves a timestamp hole in the recording; `async=1` fills it with
+        # silence and `first_pts=0` anchors the start, so the duration, the peaks and the
+        # dropout gap ranges all stay on one timeline.
+        "-af",
+        "aresample=async=1:first_pts=0",
         "-c:a",
         "aac",
         "-b:a",

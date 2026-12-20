@@ -1,6 +1,7 @@
 /** Client-side implementation of the server-chat chunked upload contract. */
 
 import { ServerLockedError } from "./api/http";
+import type { VoiceGap } from "./recorder";
 
 export type UploadKind = "photo" | "video" | "voice";
 
@@ -36,6 +37,8 @@ export interface UploadAttachment {
   readonly height: number | null;
   readonly durationS: number | null;
   readonly peaks: number[] | null;
+  /** A voice note's microphone dropouts, `[[startMs, endMs], ...]`, or null for none. */
+  readonly gaps?: readonly (readonly [number, number])[] | null;
   readonly urls: {
     readonly full?: string;
     readonly thumb?: string;
@@ -57,6 +60,8 @@ export interface UploadOptions {
   readonly onProgress?: (progress: UploadProgress) => void;
   /** Optional duration metadata, when the caller has already inspected media. */
   readonly durationS?: number;
+  /** A voice note's microphone dropouts (integer ms), sent on init and on complete. */
+  readonly gaps?: readonly VoiceGap[];
   readonly retryDelayMs?: number;
   /** Sleep is injectable so callers and tests can avoid real backoff waits. */
   readonly sleep?: (milliseconds: number) => Promise<void>;
@@ -108,6 +113,7 @@ export async function uploadFile(
   throwIfAborted(signal);
 
   const filename = typeof File !== "undefined" && file instanceof File ? file.name : null;
+  const hasGaps = kind === "voice" && options.gaps !== undefined && options.gaps.length > 0;
   const initResponse = await request(endpoint, withSignal({
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -116,6 +122,7 @@ export async function uploadFile(
       mimeType: file.type,
       sizeBytes: file.size,
       filename,
+      ...(hasGaps ? { gaps: options.gaps } : {}),
     }),
   }, signal));
   if (!initResponse.ok) {
@@ -148,6 +155,9 @@ export async function uploadFile(
     throwIfAborted(signal);
     const completeResponse = await request(`${endpoint}/${init.uploadId}/complete`, withSignal({
       method: "POST",
+      ...(hasGaps
+        ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ gaps: options.gaps }) }
+        : {}),
     }, signal));
     if (!completeResponse.ok) {
       throw await uploadResponseError(completeResponse);
@@ -190,6 +200,8 @@ export interface ChunkRequest {
    * sent as `?durationMs=`. Its presence also makes a 409 `out_of_order` come back as a
    * result instead of an error, so the caller can resync to the server's `next`. */
   readonly durationMs?: number;
+  /** A live upload only: the sender's microphone dropouts so far, sent as `?gaps=` (JSON). */
+  readonly gaps?: readonly VoiceGap[];
 }
 
 /** The server's answer to a live chunk that skipped ahead: the next index it wants. */
@@ -209,9 +221,7 @@ export async function putChunkWithRetry(input: ChunkRequest): Promise<OutOfOrder
     throwIfAborted(input.signal);
     try {
       const response = await input.request(
-        `${input.endpoint}/${input.uploadId}/chunks/${input.index}${
-          input.durationMs === undefined ? "" : `?durationMs=${Math.max(0, Math.round(input.durationMs))}`
-        }`,
+        `${input.endpoint}/${input.uploadId}/chunks/${input.index}${chunkQuery(input)}`,
         withSignal({
           method: "PUT",
           headers: { "Content-Type": "application/octet-stream" },
@@ -242,6 +252,15 @@ export async function putChunkWithRetry(input: ChunkRequest): Promise<OutOfOrder
 
   if (lastError instanceof UploadError) throw lastError;
   throw new UploadError(UPLOAD_GENERIC_FAILURE_MESSAGE, null);
+}
+
+function chunkQuery(input: ChunkRequest): string {
+  const parts: string[] = [];
+  if (input.durationMs !== undefined) parts.push(`durationMs=${Math.max(0, Math.round(input.durationMs))}`);
+  if (input.gaps !== undefined && input.gaps.length > 0) {
+    parts.push(`gaps=${encodeURIComponent(JSON.stringify(input.gaps))}`);
+  }
+  return parts.length === 0 ? "" : `?${parts.join("&")}`;
 }
 
 async function outOfOrderNext(response: Response): Promise<number | null> {

@@ -2822,6 +2822,8 @@ dialog.wx-srv-game-pictures[open] {
   border-radius: 1px;
   background: var(--wx-ink);
   pointer-events: none;
+  /* Above a red dropout block, so the playhead stays visible over it. */
+  z-index: 2;
 }
 
 .wx-srv-voice-seek-tab {
@@ -2841,6 +2843,7 @@ dialog.wx-srv-game-pictures[open] {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  z-index: 2;
 }
 
 .wx-srv-voice-seek-tab::before {
@@ -2892,11 +2895,31 @@ dialog.wx-srv-game-pictures[open] {
 }
 
 .wx-srv-voice-waveform {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 1px;
   width: 100%;
   height: 40px;
+}
+
+/* A microphone dropout: one opaque red block across the bars it replaced. */
+.wx-srv-voice-gap-block {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--wx-danger, #dc2626);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* The live waveform paints a second a dropout touched as a full-height red bar. */
+.wx-srv-voice-waveform-bar--gap,
+.wx-srv-voice-live-waveform .wx-srv-voice-waveform-bar--gap {
+  height: 100%;
+  background: var(--wx-danger, #dc2626);
+  opacity: 1;
 }
 
 .wx-srv-voice-waveform-bar {
@@ -11553,6 +11576,7 @@ button.wx-srv-ck-heart {
 
 .wx-srv-voice-live-playhead {
   --wx-srv-live-playhead: 0;
+  z-index: 2;
   position: absolute;
   top: 0;
   bottom: 0;
@@ -11588,4 +11612,56 @@ button.wx-srv-ck-heart {
 .wx-srv-transcript-tail {
   color: var(--wx-muted);
   font-style: italic;
+}
+
+/* The microphone dropped out during a recording: a flat banner row inside the composer that stays
+   until the note is sent or discarded, so a gap in the note is never a surprise. */
+.wx-srv-mic-gap-banner {
+  margin: 0;
+  padding: 6px 12px;
+  box-sizing: border-box;
+  width: 100%;
+  border-left: 3px solid var(--wx-danger, #dc2626);
+  background: var(--wx-danger-tint, rgba(220, 38, 38, 0.12));
+  color: var(--wx-ink);
+  font: 0.8125rem/1.35 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.wx-srv-mic-gap-banner[hidden] {
+  display: none;
+}
+
+.wx-srv-mic-gap-banner--cutout {
+  font-weight: 600;
+}
+
+/* A small live input level while recording; red while the microphone is cut out. */
+.wx-srv-mic-level {
+  --wx-srv-mic-level: 0;
+  display: inline-block;
+  flex: none;
+  width: 36px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 3px;
+  background: var(--wx-border);
+  overflow: hidden;
+  vertical-align: middle;
+}
+
+.wx-srv-mic-level::after {
+  content: "";
+  display: block;
+  width: calc(var(--wx-srv-mic-level) * 100%);
+  height: 100%;
+  background: var(--wx-ink);
+}
+
+.wx-srv-mic-level--cutout {
+  background: var(--wx-danger, #dc2626);
+}
+
+.wx-srv-mic-level--cutout::after {
+  width: 0;
 }

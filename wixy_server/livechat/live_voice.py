@@ -44,7 +44,7 @@ from builder.jsontypes import JsonObject
 from wixy_server.livechat import live_voice_protocol as protocol
 from wixy_server.livechat import uploads
 from wixy_server.livechat.call_broker import Budget, CallWork
-from wixy_server.livechat.models import AttachmentRow, clear_live_tail
+from wixy_server.livechat.models import AttachmentRow, VoiceGap, clear_live_tail
 from wixy_server.livechat.notifier import LiveChatNotifier
 from wixy_server.livechat.processing import (
     _STALL_S,
@@ -236,6 +236,8 @@ class LiveNote:
         self.deleted = False
         self.scope = anyio.CancelScope()
         self.demuxer: str | None = None
+        self.gaps: tuple[VoiceGap, ...] = ()
+        """Microphone-dropout ranges the sender reported (memory only while live, Inv 59)."""
 
     # -- read side ----------------------------------------------------------------------------
 
@@ -542,6 +544,7 @@ class _Watched:
     sent_duration_ms: int = -1
     sent_state: NoteState | None = None
     last_sent: float = 0.0
+    sent_gaps: tuple[VoiceGap, ...] | None = None
 
 
 @dataclass
@@ -690,6 +693,14 @@ class LiveVoiceHub:
         note.slice_stored(index, size)
         self._ensure_decoder(note)
 
+    def set_gaps(self, att_id: str, gaps: tuple[VoiceGap, ...]) -> None:
+        """The sender reported its microphone-dropout ranges: listeners get them on the next
+        state tick."""
+        note = self.notes.get(att_id)
+        if note is not None and note.gaps != gaps:
+            note.gaps = gaps
+            note.changed.notify()
+
     def set_state(self, att_id: str, state: Literal["recording", "paused"]) -> None:
         note = self.notes.get(att_id)
         if note is not None:
@@ -762,7 +773,13 @@ class LiveVoiceHub:
 
     # -- ending a note --------------------------------------------------------------------------
 
-    async def finish(self, att_id: str, *, chunk_count: int | None) -> AttachmentRow:
+    async def finish(
+        self,
+        att_id: str,
+        *,
+        chunk_count: int | None,
+        voice_gaps: tuple[VoiceGap, ...] | None = None,
+    ) -> AttachmentRow:
         """Complete a live note (the sender's `complete`, an auto-end, or startup recovery): join
         the slices, turn `live` into `processing` (the queue held off by a lease), let the decoder
         drain and the listeners get their `eof`. Raises what `uploads.assemble` raises."""
@@ -779,6 +796,7 @@ class LiveVoiceHub:
                 chunk_bytes=self.chunk_bytes,
                 now=time.time(),
                 chunk_count=chunk_count,
+                voice_gaps=voice_gaps,
             )
 
         try:
@@ -793,6 +811,8 @@ class LiveVoiceHub:
             )
             clear_live_tail(att_id)
             return attachment
+        if voice_gaps is not None:
+            note.gaps = voice_gaps
         note.close(chunk_count if chunk_count is not None else note.slice_count)
         self._ensure_decoder(note)
         if not self._spawn(self._drain, note):
@@ -897,6 +917,7 @@ class LiveVoiceHub:
                         "durationMs": note.duration_ms,
                         "peaksFrom": watched.sent_peaks,
                         "peaks": [*note.peaks.peaks[watched.sent_peaks :]],
+                        "gaps": [[s, e] for s, e in note.gaps],
                     },
                 )
             stream = listener.stream
@@ -1157,8 +1178,11 @@ class LiveVoiceHub:
             duration_ms = note.duration_ms
             first = watched.sent_state is None
             state_changed = state != watched.sent_state
+            gaps = note.gaps
             data_changed = (
-                len(peaks) > watched.sent_peaks or duration_ms != watched.sent_duration_ms
+                len(peaks) > watched.sent_peaks
+                or duration_ms != watched.sent_duration_ms
+                or gaps != (watched.sent_gaps or ())
             )
             if not (
                 first
@@ -1173,7 +1197,9 @@ class LiveVoiceHub:
                 "durationMs": duration_ms,
                 "peaksFrom": watched.sent_peaks,
                 "peaks": list(peaks[watched.sent_peaks :]),
+                "gaps": [[s, e] for s, e in gaps],
             }
+            watched.sent_gaps = gaps
             watched.sent_peaks = len(peaks)
             watched.sent_duration_ms = duration_ms
             watched.sent_state = state

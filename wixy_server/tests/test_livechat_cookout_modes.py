@@ -237,7 +237,7 @@ class TestMigrationFromRealV21:
         turns_before = raw(copy, "SELECT * FROM cookout_turns ORDER BY anchor_message_seq, turn")
         migrated = LiveChatStore(copy)
         migrated.list_messages(before=None, limit=1)
-        assert raw(copy, "PRAGMA user_version") == [(24,)]
+        assert raw(copy, "PRAGMA user_version") == [(25,)]
         assert {r[0] for r in raw(copy, "SELECT mode FROM cookout_rounds")} == {"classic"}
         after = raw(copy, "SELECT * FROM cookout_rounds ORDER BY anchor_message_seq")
         # every pre-existing column of every round is untouched (the new column sits last)
@@ -260,11 +260,11 @@ class TestMigrationFromRealV21:
         copy = tmp_path / "v21.db"
         shutil.copy(FIXTURES / "livechat_v21.db", copy)
         LiveChatStore(copy).list_messages(before=None, limit=1)
-        assert raw(copy, "PRAGMA user_version") == [(24,)]
+        assert raw(copy, "PRAGMA user_version") == [(25,)]
         first = raw(copy, "SELECT * FROM cookout_rounds ORDER BY anchor_message_seq")
         LiveChatStore(copy).list_messages(before=None, limit=1)
         assert raw(copy, "SELECT * FROM cookout_rounds ORDER BY anchor_message_seq") == first
-        assert raw(copy, "PRAGMA user_version") == [(24,)]
+        assert raw(copy, "PRAGMA user_version") == [(25,)]
 
     def test_a_retried_migration_that_already_added_the_column_skips_the_alter(
         self, tmp_path: Path
@@ -276,10 +276,10 @@ class TestMigrationFromRealV21:
         conn.commit()
         conn.close()
         LiveChatStore(copy).list_messages(before=None, limit=1)
-        assert raw(copy, "PRAGMA user_version") == [(24,)]
+        assert raw(copy, "PRAGMA user_version") == [(25,)]
 
     def test_the_schema_version_constant(self) -> None:
-        assert store_module._LATEST_SCHEMA_VERSION == 24
+        assert store_module._LATEST_SCHEMA_VERSION == 25
 
 
 # -- Classic is today's game, byte for byte ----------------------------------------------------

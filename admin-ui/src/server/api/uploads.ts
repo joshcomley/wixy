@@ -2,6 +2,7 @@
 // upload start so the request sequence can finish if the panel locks midway.
 
 import { uploadFile, uploadResponseError, UploadError, type UploadAttachment, type UploadKind } from "../upload";
+import type { VoiceGap } from "../recorder";
 import { createLiveVoiceUploader, type LiveVoiceUploader } from "../liveUpload";
 import { ServerLockedError, serverFetch } from "./http";
 import type { ServerSession } from "../types";
@@ -14,6 +15,8 @@ export const SERVER_UPLOAD_REQUEST_TIMEOUT_MS = 120_000;
 export interface ServerUploadOptions {
   readonly signal?: AbortSignal;
   readonly durationS?: number;
+  /** A voice note's microphone dropouts (integer ms). */
+  readonly gaps?: readonly VoiceGap[];
   readonly onProgress?: (loadedBytes: number, totalBytes: number) => void;
 }
 
@@ -27,6 +30,7 @@ export function uploadServerAttachment(
     endpoint: "/uploads",
     ...(options.signal === undefined ? {} : { signal: options.signal }),
     ...(options.durationS === undefined ? {} : { durationS: options.durationS }),
+    ...(options.gaps === undefined ? {} : { gaps: options.gaps }),
     ...(options.onProgress === undefined ? {} : {
       onProgress: (progress) => options.onProgress?.(progress.uploadedBytes, progress.totalBytes),
     }),
@@ -45,6 +49,8 @@ export function createServerLiveUploader(
     /** A live voice note people hear while it is recorded (spec/server-chat/07). */
     readonly listen?: boolean;
     readonly onLocked?: () => void;
+    /** The sender's microphone dropouts so far, read at every slice and at completion. */
+    readonly getGaps?: () => readonly VoiceGap[];
   },
 ): LiveVoiceUploader {
   return createLiveVoiceUploader({
@@ -52,6 +58,7 @@ export function createServerLiveUploader(
     deviceId: options.deviceId,
     ...(options.listen === true ? { listen: true } : {}),
     ...(options.onLocked === undefined ? {} : { onLocked: options.onLocked }),
+    ...(options.getGaps === undefined ? {} : { getGaps: options.getGaps }),
     fetch: (path, init) => {
       const session = getSession();
       if (session === null) return Promise.reject(new ServerLockedError());

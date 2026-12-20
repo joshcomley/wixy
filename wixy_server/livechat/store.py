@@ -120,8 +120,10 @@ from wixy_server.livechat.models import (
     SearchHit,
     TranscriptRow,
     UploadRow,
+    VoiceGap,
     WyrRoundRow,
     WyrSummary,
+    sanitize_voice_gaps,
 )
 from wixy_server.livechat.reactions import reaction_order, reactor_key
 from wixy_server.livechat.search import fold, matches_all
@@ -476,6 +478,14 @@ game mode. No CHECK, like `style`/`challenge`: the
 catalogue grows without a table rebuild; the unknown-mode guards decide what a process does with a
 mode it does not know."""
 
+_SCHEMA_V25_VOICE_GAPS = (
+    ("uploads", "ALTER TABLE uploads ADD COLUMN voice_gaps TEXT"),
+    ("attachments", "ALTER TABLE attachments ADD COLUMN voice_gaps TEXT"),
+)
+"""Schema v25: a voice note's microphone-dropout ranges as compact JSON `[[startMs,endMs],...]`.
+`uploads.voice_gaps` follows the recording slice by slice; `attachments.voice_gaps` is written
+only when the note is promoted (`create_attachment_from_upload` / `end_live`)."""
+
 _SCHEMA_V21_COOKOUT = """
 CREATE TABLE IF NOT EXISTS cookout_rounds(
   anchor_message_seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE,
@@ -579,7 +589,7 @@ Moved = tuple[CookoutRoundRow, bool]
 MAX_PICTURE_TRIES = 3
 """How many times a round's picture hunt may begin (the first, then re-claims after a hunt died)
 before the wait is ended as `failed`."""
-_LATEST_SCHEMA_VERSION = 24
+_LATEST_SCHEMA_VERSION = 25
 WYR_REVEAL_WINDOW_S = 30.0
 ADVENTURE_ROULETTE_SETTLE_S = 5.0
 """Spec §3.4: the country roulette starts this long after the second spin stops (glide + zoom)."""
@@ -815,6 +825,21 @@ def _row_to_transcript(row: sqlite3.Row) -> TranscriptRow | None:
     )
 
 
+def _encode_voice_gaps(gaps: tuple[VoiceGap, ...]) -> str | None:
+    if not gaps:
+        return None
+    return json.dumps([[s, e] for s, e in gaps], separators=(",", ":"))
+
+
+def _decode_voice_gaps(raw: str | None) -> tuple[VoiceGap, ...]:
+    if raw is None:
+        return ()
+    try:
+        return sanitize_voice_gaps(json.loads(raw))
+    except ValueError:
+        return ()
+
+
 def _row_to_attachment(row: sqlite3.Row) -> AttachmentRow:
     peaks_raw = row["peaks"]
     vo_raw = row["view_once_renditions"]
@@ -842,6 +867,7 @@ def _row_to_attachment(row: sqlite3.Row) -> AttachmentRow:
         transcript=_row_to_transcript(row),
         view_once_renditions=view_once_renditions,
         live_state=live_state,
+        voice_gaps=_decode_voice_gaps(row["voice_gaps"]) if "voice_gaps" in row.keys() else (),
     )
 
 
@@ -897,6 +923,7 @@ def _row_to_upload(row: sqlite3.Row) -> UploadRow:
         device_id=row["device_id"],
         last_chunk_at=row["last_chunk_at"],
         duration_ms=row["duration_ms"],
+        voice_gaps=_decode_voice_gaps(row["voice_gaps"]) if "voice_gaps" in row.keys() else (),
     )
 
 
@@ -1777,6 +1804,14 @@ class LiveChatStore:
                     conn.execute(_SCHEMA_V24_COOKOUT_MODE)
                 conn.execute("PRAGMA user_version = 24")
                 current = 24
+
+            if current < 25:
+                for table, ddl in _SCHEMA_V25_VOICE_GAPS:
+                    cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                    if cols and "voice_gaps" not in cols:
+                        conn.execute(ddl)
+                conn.execute("PRAGMA user_version = 25")
+                current = 25
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
@@ -6440,23 +6475,44 @@ class LiveChatStore:
             return _load_attachment(conn, att_id)
 
     def create_attachment_from_upload(
-        self, *, att_id: str, kind: AttachmentKind, now: float
+        self,
+        *,
+        att_id: str,
+        kind: AttachmentKind,
+        now: float,
+        voice_gaps: tuple[VoiceGap, ...] | None = None,
     ) -> AttachmentRow | None:
-        """Promote an upload only if it survived a concurrent delete/wipe."""
+        """Promote an upload only if it survived a concurrent delete/wipe. A voice note's gap
+        ranges (`voice_gaps`, else the ones the upload already carries) are written to the
+        attachment here and nowhere earlier."""
         with self._write_txn() as conn:
             existing = conn.execute("SELECT id FROM attachments WHERE id = ?", (att_id,)).fetchone()
             if existing is not None:
                 return _load_attachment(conn, att_id)
             if self._is_deleted_storage(conn, kind="attachment", storage_id=att_id):
                 return None
-            upload = conn.execute("SELECT 1 FROM uploads WHERE id = ?", (att_id,)).fetchone()
+            upload = conn.execute(
+                "SELECT voice_gaps FROM uploads WHERE id = ?", (att_id,)
+            ).fetchone()
             if upload is None:
                 return None
+            effective: tuple[VoiceGap, ...] = ()
+            if kind == "voice":
+                effective = (
+                    voice_gaps
+                    if voice_gaps is not None
+                    else _decode_voice_gaps(upload["voice_gaps"])
+                )
+                if voice_gaps is not None:
+                    conn.execute(
+                        "UPDATE uploads SET voice_gaps = ? WHERE id = ?",
+                        (_encode_voice_gaps(effective), att_id),
+                    )
             conn.execute(
                 "INSERT INTO attachments "
-                "(id, kind, status, renditions, bytes_on_disk, created_at, updated_at) "
-                "VALUES (?, ?, 'processing', '[]', 0, ?, ?)",
-                (att_id, kind, now, now),
+                "(id, kind, status, renditions, bytes_on_disk, created_at, updated_at, voice_gaps) "
+                "VALUES (?, ?, 'processing', '[]', 0, ?, ?, ?)",
+                (att_id, kind, now, now, _encode_voice_gaps(effective)),
             )
             return _load_attachment(conn, att_id)
 
@@ -6563,8 +6619,8 @@ class LiveChatStore:
                 raise TooManyLiveError(max_live)
             conn.execute(
                 "INSERT INTO uploads (id, kind, mime, size_bytes, filename, by_email, created_at, "
-                "live, device_id, last_chunk_at, duration_ms) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, NULL)",
+                "live, device_id, last_chunk_at, duration_ms, voice_gaps) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, NULL, ?)",
                 (
                     row.id,
                     row.kind,
@@ -6574,6 +6630,7 @@ class LiveChatStore:
                     row.by_email,
                     row.created_at,
                     row.device_id,
+                    _encode_voice_gaps(row.voice_gaps),
                 ),
             )
             conn.execute(
@@ -6618,7 +6675,13 @@ class LiveChatStore:
             return "changed"
 
     def end_live(
-        self, att_id: str, *, now: float, lease_owner: str | None = None, lease_s: float = 0.0
+        self,
+        att_id: str,
+        *,
+        now: float,
+        lease_owner: str | None = None,
+        lease_s: float = 0.0,
+        voice_gaps: tuple[VoiceGap, ...] | None = None,
     ) -> AttachmentRow | None:
         """The live phase is over: `live` becomes `processing` and the normal pipeline takes
         over. `lease_owner`/`lease_s` hold the queue off while the live decoder drains the last
@@ -6631,10 +6694,22 @@ class LiveChatStore:
             ).fetchone()
             if row is None:
                 return None
+            if voice_gaps is None:
+                up = conn.execute(
+                    "SELECT voice_gaps FROM uploads WHERE id = ?", (att_id,)
+                ).fetchone()
+                effective = _decode_voice_gaps(up["voice_gaps"]) if up is not None else ()
+            else:
+                effective = voice_gaps
+                conn.execute(
+                    "UPDATE uploads SET voice_gaps = ? WHERE id = ?",
+                    (_encode_voice_gaps(effective), att_id),
+                )
             conn.execute(
-                "UPDATE attachments SET live_state = NULL, lease_owner = ?, lease_expires_at = ?, "
-                "updated_at = ? WHERE id = ?",
+                "UPDATE attachments SET live_state = NULL, voice_gaps = ?, lease_owner = ?, "
+                "lease_expires_at = ?, updated_at = ? WHERE id = ?",
                 (
+                    _encode_voice_gaps(effective),
                     lease_owner,
                     now + lease_s if lease_owner is not None else None,
                     now,
@@ -6969,8 +7044,8 @@ class LiveChatStore:
                 raise LiveChatStoreError("upload id has already been deleted")
             conn.execute(
                 "INSERT INTO uploads (id, kind, mime, size_bytes, filename, by_email, created_at, "
-                "live, device_id, last_chunk_at, duration_ms) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "live, device_id, last_chunk_at, duration_ms, voice_gaps) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     row.id,
                     row.kind,
@@ -6983,6 +7058,7 @@ class LiveChatStore:
                     row.device_id,
                     row.last_chunk_at,
                     row.duration_ms,
+                    _encode_voice_gaps(row.voice_gaps),
                 ),
             )
 
@@ -6992,17 +7068,31 @@ class LiveChatStore:
             return _row_to_upload(row) if row is not None else None
 
     def record_live_chunk(
-        self, upload_id: str, *, size_bytes: int, duration_ms: int | None, now: float
+        self,
+        upload_id: str,
+        *,
+        size_bytes: int,
+        duration_ms: int | None,
+        now: float,
+        voice_gaps: tuple[VoiceGap, ...] | None = None,
     ) -> bool:
         """A live upload accepted a slice: its running size, the arrival time and (when the client
         sent one) its elapsed-recording figure. `False` when the row is gone (deleted or wiped
         while the slice was being stored) or is not a live upload."""
         with self._write_txn() as conn:
-            cursor = conn.execute(
-                "UPDATE uploads SET size_bytes = ?, last_chunk_at = ?, "
-                "duration_ms = COALESCE(?, duration_ms) WHERE id = ? AND live = 1",
-                (size_bytes, now, duration_ms, upload_id),
-            )
+            if voice_gaps is None:
+                cursor = conn.execute(
+                    "UPDATE uploads SET size_bytes = ?, last_chunk_at = ?, "
+                    "duration_ms = COALESCE(?, duration_ms) WHERE id = ? AND live = 1",
+                    (size_bytes, now, duration_ms, upload_id),
+                )
+            else:
+                cursor = conn.execute(
+                    "UPDATE uploads SET size_bytes = ?, last_chunk_at = ?, "
+                    "duration_ms = COALESCE(?, duration_ms), voice_gaps = ? "
+                    "WHERE id = ? AND live = 1",
+                    (size_bytes, now, duration_ms, _encode_voice_gaps(voice_gaps), upload_id),
+                )
             return cursor.rowcount == 1
 
     def set_live_upload_size(self, upload_id: str, size_bytes: int) -> bool:
