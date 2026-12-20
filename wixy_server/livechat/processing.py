@@ -679,10 +679,11 @@ def reencode_still_as_jpeg(image: Image.Image, *, long_edge: int, quality: int) 
 
 _VOICE_DURATION_CAP_S = 4 * 60 * 60.0
 VOICE_DURATION_CAP_S = _VOICE_DURATION_CAP_S
-VOICE_TIMELINE_FILTER = "aresample=async=1:first_pts=0"
-"""Pad capture timestamp holes with silence on the finished and live playback timelines."""
 """The voice duration cap (spec/server-chat/06 §1: 4 hours, a runaway guard — it was R11's 15
 minutes), exported for the transcription job's own bounds."""
+VOICE_TIMELINE_FILTER = "aresample=async=1:first_pts=0:min_hard_comp=0.002"
+"""Pad timestamp holes in both playback paths. Allow millisecond timestamp rounding while
+filling holes shorter than the resampler's default 100 ms threshold."""
 _VOICE_PEAK_BUCKETS = 64
 _VOICE_PEAK_SAMPLE_RATE = 8000
 _VOICE_PEAK_MAX_SAMPLES = 7_200_000

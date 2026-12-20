@@ -442,7 +442,13 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       deadWhilePaused = false;
       beginCutout();
     } else if (openGapStartMs !== null && !awaitingSoundFromSwap && !reconnecting && retryTimer === null) {
-      void reconnect();
+      if (activeTrack !== null && !trackIsDead(activeTrack)) {
+        // The same microphone may have recovered while the monitor was paused.
+        if ((sample()?.peak ?? 0) > SOUND_PEAK) closeGap();
+        else waitForTrackSound();
+      } else {
+        void reconnect();
+      }
     }
     notifyMic();
   }
@@ -659,9 +665,8 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     const last = list[list.length - 1];
     if (last && startMs <= last[1]) {
       list[list.length - 1] = [last[0], Math.max(last[1], endMs)];
-    } else if (list.length >= MAX_GAPS && last) {
-      list[list.length - 1] = [last[0], Math.max(last[1], endMs)];
     } else {
+      if (list.length >= MAX_GAPS) list.shift();
       list.push([startMs, endMs]);
     }
   }
@@ -751,6 +756,10 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     if (state === "paused") return;
     if (state !== "recording") return;
     openGap(currentElapsed());
+    waitForTrackSound();
+  }
+
+  function waitForTrackSound(): void {
     if (audioCtx === null) return; // direct recording: `unmute` ends the gap, nothing to repair
     if (muteTimer !== null) clearTimeoutFn(muteTimer);
     muteTimer = setTimeoutFn(() => {
@@ -810,6 +819,9 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     if (track && !reconnecting && openGapStartMs === null) {
       if (track.readyState === "ended") beginCutout();
       else if (track.muted === true) onTrackMute();
+    } else if (track && audioCtx === null) {
+      // The direct recorder also needs to notice recovery when an unmute event was missed.
+      onTrackUnmute(track);
     }
 
     if (audioCtx !== null) {

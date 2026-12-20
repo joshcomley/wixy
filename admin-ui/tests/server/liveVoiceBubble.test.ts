@@ -291,6 +291,32 @@ describe("replacing the live bubble with the finished file (spec 07 §1)", () =>
     expect(play).not.toHaveBeenCalled();
   });
 
+  it("a listener who already heard the live note to the end resets to 0 so Play replays from the start", () => {
+    const { container, fake } = setup();
+    // Live PCM reached 10.00s while AAC container duration is 10.075s (priming/frame padding).
+    fake.audio({ phase: "idle", positionSamples: 24_000 * 10, error: null });
+    disposeLiveVoice(container);
+    expect(fake.hub.rememberHandover).toHaveBeenCalledWith(ID, { positionS: 10, playing: false });
+    const bubble = renderAttachment(
+      liveAttachment({ status: "ready", durationS: 10.075, urls: { play: "/f.m4a" } }),
+      { hooks: { suspend: () => () => undefined }, liveVoice: fake.hub },
+    );
+    const audio = bubble.querySelector("audio")!;
+    const play = vi.spyOn(audio, "play").mockResolvedValue();
+    let position = 99;
+    Object.defineProperty(audio, "currentTime", { get: () => position, set: (value: number) => { position = value; }, configurable: true });
+    Object.defineProperty(audio, "duration", { get: () => 10.075, configurable: true });
+    audio.dispatchEvent(new Event("loadedmetadata"));
+    expect(position).toBe(0);
+    expect(play).not.toHaveBeenCalled();
+
+    // Tapping Play when parked inside the AAC tail padding also rewinds synchronously to 0.
+    position = 10.075;
+    bubble.querySelector<HTMLButtonElement>("button.wx-srv-voice-play")!.click();
+    expect(position).toBe(0);
+    expect(play).toHaveBeenCalledOnce();
+  });
+
   it("someone who never listened leaves no handover, and a finished note without one is an ordinary lazy player", () => {
     const { container, fake } = setup();
     disposeLiveVoice(container);
