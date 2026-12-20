@@ -669,3 +669,172 @@ describe("wake lock", () => {
     recorder.cancel();
   });
 });
+
+describe("background app switching (hidden document)", () => {
+  function attachSpeakerGraph(ctx: FakeContext) {
+    const speaker = { id: "hardware-speakers" };
+    const oscillators: Array<{
+      frequency: { value: number; setValueAtTime: ReturnType<typeof vi.fn> };
+      type?: string;
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+      start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+    }> = [];
+    const gains: Array<{
+      gain: { value: number; setValueAtTime: ReturnType<typeof vi.fn> };
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }> = [];
+    const streamDest = ctx.destination;
+    const extended = ctx as unknown as {
+      destination: unknown;
+      createMediaStreamDestination: () => typeof streamDest;
+      createOscillator: () => (typeof oscillators)[number];
+      createGain: () => (typeof gains)[number];
+    };
+    extended.createMediaStreamDestination = () => streamDest;
+    extended.destination = speaker;
+    extended.createOscillator = () => {
+      const osc = {
+        frequency: { value: 440, setValueAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+      };
+      oscillators.push(osc);
+      return osc;
+    };
+    extended.createGain = () => {
+      const g = {
+        gain: { value: 1, setValueAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      gains.push(g);
+      return g;
+    };
+    return { speaker, oscillators, gains };
+  }
+
+  it("drives a sub-audible speaker keep-alive while recording, muted on pause and torn down on stop", async () => {
+    const w = world();
+    const graph = attachSpeakerGraph(w.ctx);
+    const { recorder } = make(w);
+    await recorder.start();
+    expect(graph.oscillators).toHaveLength(1);
+    expect(graph.gains).toHaveLength(1);
+    expect(graph.gains[0]!.gain.value).toBeCloseTo(1e-6, 10);
+    expect(graph.gains[0]!.connect).toHaveBeenCalledWith(graph.speaker);
+    expect(graph.oscillators[0]!.start).toHaveBeenCalledOnce();
+
+    recorder.pause();
+    expect(graph.gains[0]!.gain.value).toBe(0);
+
+    recorder.resume();
+    expect(graph.gains[0]!.gain.value).toBeCloseTo(1e-6, 10);
+
+    recorder.stop();
+    expect(graph.oscillators[0]!.stop).toHaveBeenCalledOnce();
+    expect(graph.oscillators[0]!.disconnect).toHaveBeenCalledOnce();
+    expect(graph.gains[0]!.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("continues recording seamlessly in the background when the microphone keeps delivering sound", async () => {
+    const w = world();
+    const alerts = vi.fn();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+    const { recorder, stops } = make(w, { document: doc as never, onBackgroundCutoutAlert: alerts });
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(w.gum).toHaveBeenCalledTimes(1);
+    expect(w.tracks[0]!.stopped).toBe(false);
+    expect(alerts).not.toHaveBeenCalled();
+    expect(recorder.gaps).toEqual([]);
+
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    recorder.stop();
+    expect(stops[0]!.durationMs).toBe(35_000);
+    expect(stops[0]!.gaps).toEqual([]);
+  });
+
+  it("preserves the foreground mic lease, opens a backdated gap, and plays one warning pip if Android zeroes out audio while hidden", async () => {
+    const w = world();
+    const graph = attachSpeakerGraph(w.ctx);
+    const alerts = vi.fn();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+    const { recorder, stops } = make(w, { document: doc as never, onBackgroundCutoutAlert: alerts });
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    // User switches to WhatsApp and Android silences Chrome's mic stream to exact zeros.
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    w.audio.level = 0;
+
+    // After 2.25s hidden flatline: gap opens backdated to ~10_000ms, warning pip plays once,
+    // and the foreground track is NOT stopped or re-requested in the background (even after 20s).
+    await vi.advanceTimersByTimeAsync(2_250);
+    expect(lastStatus(w).cutout).toBe(true);
+    expect(alerts).toHaveBeenCalledOnce();
+    expect(graph.oscillators).toHaveLength(2); // 1 keep-alive + 1 two-tone warning pip
+    expect(graph.oscillators[1]!.frequency.setValueAtTime).toHaveBeenCalledWith(660, expect.any(Number));
+    expect(graph.oscillators[1]!.frequency.setValueAtTime).toHaveBeenCalledWith(440, expect.any(Number));
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(alerts).toHaveBeenCalledOnce();
+    expect(w.gum).toHaveBeenCalledTimes(1);
+    expect(w.tracks[0]!.stopped).toBe(false);
+
+    // User switches back to Chrome and Android unmutes the preserved track: gap closes with zero getUserMedia churn.
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    w.audio.level = 0.2;
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(lastStatus(w).cutout).toBe(false);
+    expect(w.gum).toHaveBeenCalledTimes(1);
+    recorder.stop();
+    expect(stops[0]!.gaps).toHaveLength(1);
+    const [gapStart, gapEnd] = stops[0]!.gaps[0]!;
+    expect(gapStart).toBeGreaterThanOrEqual(9_750);
+    expect(gapStart).toBeLessThanOrEqual(10_250);
+    expect(gapEnd).toBeGreaterThanOrEqual(32_250);
+  });
+
+  it("defers getUserMedia when a track ends while hidden, then re-acquires as soon as visible again", async () => {
+    const w = world();
+    const alerts = vi.fn();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+    const { recorder } = make(w, { document: doc as never, onBackgroundCutoutAlert: alerts });
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(4_000);
+
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    w.audio.level = 0;
+    w.tracks[0]!.fire("ended");
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(lastStatus(w).cutout).toBe(true);
+    expect(alerts).toHaveBeenCalledOnce();
+    expect(w.gum).toHaveBeenCalledTimes(1);
+
+    // Returning to foreground immediately triggers the deferred getUserMedia reconnect.
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.gum).toHaveBeenCalledTimes(2);
+    w.audio.level = 0.15;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(lastStatus(w).cutout).toBe(false);
+    recorder.cancel();
+  });
+});

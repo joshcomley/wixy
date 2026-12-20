@@ -3394,6 +3394,15 @@ fake continuity.
   replacement. A terminal recorder error preserves the final audio slice delivered before `stop`.
   The wake lock is re-requested on
   `visibilitychange -> visible` when the browser released it.
+- **Background app switching (`document.visibilityState === "hidden"`).** While recording through the
+  bridge, a sub-audible (`1e-6` gain, 20 Hz) keep-alive oscillator drives `ctx.destination` (never the
+  recorded `MediaStreamDestination`), muted while paused and torn down on stop, so mobile Chromium keeps
+  the `AudioContext` and tab timers running when the user switches to another app. While hidden, the
+  recorder never stops the foreground microphone track or calls `getUserMedia` (which mobile browsers
+  refuse in the background, forfeiting the foreground lease); if Android zeroes out the signal for 2 s
+  (`hiddenFlatlineMs`) or the track ends/mutes while hidden, the recorder opens a backdated gap, plays a
+  single gentle two-tone warning pip (`660 Hz -> 440 Hz`), and preserves the track so returning to Chrome
+  either auto-recovers on sound or runs the deferred foreground `getUserMedia` swap.
 - **Wire.** `gaps` ride `POST /uploads`, `PUT .../chunks/{i}?gaps=`, and `POST .../complete`
   (body cap 16 KiB). They are integer ms, sanitised by `models.sanitize_voice_gaps` (never raises, never
   a 422; sorted, merged, at most 64). The recorder keeps its 64 most recent distinct gaps.
@@ -3420,3 +3429,7 @@ Tests: `test_livechat_voice_gaps.py`, `admin-ui/tests/serverRecorderDropout.test
 ## Sender hues
 
 Other members' bubbles carry a muted hue keyed on the sender name (`admin-ui/src/server/senderHue.ts`, 8 hues, FNV-1a over the trimmed lower-cased name; applied via `--wx-sender-hue` and `.wx-srv-bubble-hued` in `chat.css`, light and dark). Pure and stateless: the same name gets the same colour on every device. Own bubbles are unchanged.
+
+## Message Markdown
+
+Message and echo bubble text (`thread.ts` `renderBubble`/`renderEchoBubble`, `itemChat.ts` echoes) renders through `admin-ui/src/server/markdown.ts` `renderServerMarkdownInto` (zero dependencies; separate from the AI chat's `markdown.ts`). XSS-safe by construction: nodes come only from `createElement`/`createTextNode`/`textContent`, never `innerHTML` or inline `style`. Supports fenced code (3+ backtick/tilde, closes on >= length), ATX headings (demoted to h4–h6), rules, nested quotes (depth 8), GFM tables (in a scrollable `.wx-srv-md-table-wrap`), nested lists (depth 6) with task checkboxes, inline code, `**bold**`/`*italic*`/`~~strike~~`, `[label](url)` and bare URLs. Only `http(s)` URLs become links (`rel="noopener noreferrer"`); other schemes stay literal. `_` emphasis needs non-alphanumeric boundaries so `snake_case` is never mangled; backslash escapes apply only before ASCII punctuation. Plain text round-trips: lines inside a paragraph are joined by literal `"\n"` text nodes (`.wx-srv-bubble-text` keeps `white-space: pre-wrap`), so `textContent`, search marks and copy are unchanged. `linkify.ts` stays for `textHasLink` (Links indexing). Tests: `serverMarkdown.test.ts`, `e2e/tests/server-markdown.spec.ts`.

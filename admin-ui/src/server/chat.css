@@ -11665,3 +11665,118 @@ button.wx-srv-ck-heart {
 .wx-srv-mic-level--cutout::after {
   width: 0;
 }
+
+/* -- Markdown in message text (server/markdown.ts) ------------------------- */
+
+.wx-srv-bubble-text {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.wx-srv-bubble-text .wx-srv-md-p {
+  margin: 0 0 0.5em;
+  white-space: pre-wrap;
+}
+
+.wx-srv-bubble-text .wx-srv-md-p:last-child,
+.wx-srv-bubble-text .wx-srv-md-quote > :last-child,
+.wx-srv-bubble-text .wx-srv-md-li > :last-child {
+  margin-bottom: 0;
+}
+
+.wx-srv-bubble-text .wx-srv-md-heading {
+  margin: 0 0 0.4em;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.wx-srv-bubble-text .wx-srv-md-h1 { font-size: 1.25em; }
+.wx-srv-bubble-text .wx-srv-md-h2 { font-size: 1.15em; }
+.wx-srv-bubble-text .wx-srv-md-h3 { font-size: 1.05em; }
+.wx-srv-bubble-text .wx-srv-md-h4,
+.wx-srv-bubble-text .wx-srv-md-h5,
+.wx-srv-bubble-text .wx-srv-md-h6 { font-size: 1em; }
+
+.wx-srv-bubble-text .wx-srv-md-inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 0.1em 0.3em;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.wx-srv-bubble-text .wx-srv-md-code {
+  margin: 0 0 0.5em;
+  padding: 0.5em 0.65em;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  white-space: pre;
+  overflow-x: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.wx-srv-bubble-text .wx-srv-md-code code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.wx-srv-bubble-text .wx-srv-md-quote {
+  margin: 0 0 0.5em;
+  padding: 0 0 0 0.7em;
+  border-left: 3px solid color-mix(in srgb, currentColor 40%, transparent);
+  white-space: normal;
+}
+
+.wx-srv-bubble-text .wx-srv-md-hr {
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  margin: 0.5em 0;
+}
+
+.wx-srv-bubble-text .wx-srv-md-list {
+  margin: 0 0 0.5em;
+  padding-left: 1.4em;
+  white-space: normal;
+}
+
+.wx-srv-bubble-text .wx-srv-md-list .wx-srv-md-list {
+  margin-bottom: 0;
+}
+
+.wx-srv-bubble-text .wx-srv-md-li {
+  white-space: pre-wrap;
+}
+
+.wx-srv-bubble-text .wx-srv-md-task-check {
+  margin: 0 0.4em 0 0;
+  vertical-align: middle;
+}
+
+.wx-srv-bubble-text .wx-srv-md-table-wrap {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  margin: 0 0 0.5em;
+}
+
+.wx-srv-bubble-text .wx-srv-md-table {
+  border-collapse: collapse;
+  white-space: normal;
+}
+
+.wx-srv-bubble-text .wx-srv-md-cell {
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  padding: 0.25em 0.5em;
+  text-align: left;
+}
+
+.wx-srv-bubble-text th.wx-srv-md-cell {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  font-weight: 700;
+}
+
+.wx-srv-bubble-text .wx-srv-md-align-left { text-align: left; }
+.wx-srv-bubble-text .wx-srv-md-align-center { text-align: center; }
+.wx-srv-bubble-text .wx-srv-md-align-right { text-align: right; }
