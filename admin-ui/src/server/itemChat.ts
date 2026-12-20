@@ -20,6 +20,7 @@
 // through `ItemChatDeps`, so nothing here knows how messages are stored or sent.
 
 import type { Message } from "./api/messages";
+import { renderServerMarkdownInto } from "./markdown";
 
 /** A message of this item's chat that is still being sent (an optimistic echo). */
 export interface ItemChatEcho {
@@ -172,7 +173,11 @@ export function createItemChat(deps: ItemChatDeps): ItemChat {
       let node = popEchoes.get(echo.clientId);
       if (node === undefined) {
         node = el("div", "wx-srv-bubble wx-srv-bubble-mine wx-srv-echo");
-        if (echo.text !== null && echo.text !== "") node.appendChild(el("div", "wx-srv-bubble-text", echo.text));
+        if (echo.text !== null && echo.text !== "") {
+          const textEl = el("div", "wx-srv-bubble-text");
+          renderServerMarkdownInto(textEl, echo.text, doc);
+          node.appendChild(textEl);
+        }
         popEchoes.set(echo.clientId, node);
       }
       popList.appendChild(node);

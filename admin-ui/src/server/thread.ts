@@ -123,7 +123,7 @@ import { createCookoutModel, type CookoutModel } from "./cookout/model";
 import { createRecipeBook, type RecipeBook } from "./cookout/recipeBook";
 import { CookoutStartError, createCookoutStartSheet, type CookoutStartSheet, type StartChoices, type StartPreset } from "./cookout/startSheet";
 import type { ServerIdentity } from "./identity";
-import { linkifyInto } from "./linkify";
+import { renderServerMarkdownInto } from "./markdown";
 import { mountMessageActions, type MessageActionsController } from "./messageActions";
 import { createHeardStore } from "./heardStore";
 import { FRY_GIF_URL, GifFetchError, fetchGifFile, findGifLinks, removeGifLinks } from "./gifLink";
@@ -3606,7 +3606,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       if (message.text !== null && message.text !== "") {
         const textEl = documentRef.createElement("div");
         textEl.className = "wx-srv-bubble-text";
-        linkifyInto(textEl, message.text, documentRef);
+        renderServerMarkdownInto(textEl, message.text, documentRef);
         bubble.appendChild(textEl);
       }
 
@@ -3658,7 +3658,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     if (echo.text !== null && echo.text !== "") {
       const textEl = documentRef.createElement("div");
       textEl.className = "wx-srv-bubble-text";
-      linkifyInto(textEl, echo.text, documentRef);
+      renderServerMarkdownInto(textEl, echo.text, documentRef);
       bubble.appendChild(textEl);
     }
     const time = documentRef.createElement("span");
