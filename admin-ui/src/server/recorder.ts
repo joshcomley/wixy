@@ -436,6 +436,8 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
 
   function pause(): void {
     if (state !== "recording") return;
+    if (foregroundFlatlineAtMs !== null) checkForegroundFlatline(sample()?.peak ?? null);
+    hiddenFlatline = null;
     state = "paused";
     accumulatedMs = Math.min(accumulatedMs + Math.max(0, now() - segmentStartedAt), VOICE_MAX_DURATION_MS);
     elapsed = accumulatedMs;
@@ -499,6 +501,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       return;
     }
     if (state === "recording") {
+      if (foregroundFlatlineAtMs !== null) checkForegroundFlatline(sample()?.peak ?? null);
       accumulatedMs = Math.min(accumulatedMs + Math.max(0, now() - segmentStartedAt), VOICE_MAX_DURATION_MS);
     }
     state = "stopping";
@@ -580,6 +583,8 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     beepedForCurrentGap = false;
     deferredReconnect = false;
     reconnecting = false;
+    hiddenFlatline = null;
+    foregroundFlatlineAtMs = null;
     trackCleanup?.();
     trackCleanup = null;
     activeTrack = null;
@@ -838,11 +843,23 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     return getDoc()?.visibilityState === "hidden";
   }
 
+  function consumeOverdueHiddenOnset(): number | null {
+    let onset = foregroundFlatlineAtMs;
+    foregroundFlatlineAtMs = null;
+    if (hiddenFlatline !== null && now() - hiddenFlatline.startedAt >= hiddenFlatlineMs) {
+      onset = onset !== null ? Math.min(onset, hiddenFlatline.elapsedMs) : hiddenFlatline.elapsedMs;
+      hiddenFlatline = null;
+    }
+    return onset;
+  }
+
   function openGap(atMs: number, beganHidden = isHidden()): void {
+    const hiddenOnset = consumeOverdueHiddenOnset();
     if (openGapStartMs !== null) return;
-    openGapStartMs = Math.max(0, atMs);
+    const startAt = hiddenOnset !== null ? Math.min(atMs, hiddenOnset) : atMs;
+    openGapStartMs = Math.max(0, startAt);
     notifyMic();
-    if (beganHidden) playHiddenCutoutBeep();
+    if (beganHidden || hiddenOnset !== null) playHiddenCutoutBeep();
   }
 
   /** The microphone is back and delivering sound: the gap ends now. */
@@ -859,6 +876,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     muteTimer = null;
     flatSince = now();
     hiddenFlatline = null;
+    foregroundFlatlineAtMs = null;
     notifyMic();
   }
 
@@ -972,9 +990,10 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     const measured = sample();
     const peak = measured?.peak ?? null;
     if (peak !== 0) flatSince = t;
-    if (peak === 0 && isHidden()) hiddenFlatline ??= { startedAt: t, elapsedMs: currentElapsed() };
-    else hiddenFlatline = null;
-    if (checkForegroundFlatline(peak)) recoverForegroundMic();
+    // A suspended analyser cannot tell us whether the preserved microphone recovered.
+    if (!isHidden() || (peak !== null && peak !== 0)) hiddenFlatline = null;
+    else if (peak === 0) hiddenFlatline ??= { startedAt: t, elapsedMs: currentElapsed() };
+    if (checkForegroundFlatline(peak) && !isHidden()) recoverForegroundMic();
 
     // The track itself ended or went mute (a platform that fires no event, or a missed one).
     const track = activeTrack;
@@ -1036,7 +1055,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     // background (Android refuses background `getUserMedia`); instead open the gap backdated to
     // when silence began and alert the user once so the preserved track can auto-recover on return.
     if (isHidden()) {
-      if (hiddenFlatline !== null && t - hiddenFlatline.startedAt >= hiddenFlatlineMs) {
+      if (peak === 0 && hiddenFlatline !== null && t - hiddenFlatline.startedAt >= hiddenFlatlineMs) {
         openGap(hiddenFlatline.elapsedMs);
       }
       return;
@@ -1167,9 +1186,9 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     const doc = getDoc();
     if (!doc) return;
     const onVisibility = (): void => {
+      if (doc.visibilityState === "hidden") return;
       const backgroundFlatline = hiddenFlatline;
       hiddenFlatline = null;
-      foregroundFlatlineAtMs = null;
       if ((state === "recording" || state === "paused") && doc.visibilityState === "visible") {
         if (wakeSentinel === null || wakeSentinel.released === true) holdScreenAwake();
         if (audioCtx && audioCtx.state !== "running") void audioCtx.resume().catch(() => undefined);
@@ -1177,9 +1196,10 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
           // A throttled monitor may not have polled again before the page returned to foreground.
           if (backgroundFlatline !== null && openGapStartMs === null && !reconnecting
             && now() - backgroundFlatline.startedAt >= hiddenFlatlineMs) {
-            foregroundFlatlineAtMs = backgroundFlatline.elapsedMs;
-            checkForegroundFlatline(sample()?.peak ?? null);
+            foregroundFlatlineAtMs ??= backgroundFlatline.elapsedMs;
           }
+          // Another app switch can arrive before resume supplies a usable sample.
+          if (foregroundFlatlineAtMs !== null) checkForegroundFlatline(sample()?.peak ?? null);
           recoverForegroundMic();
         } else if (deferredReconnect && (activeTrack === null || trackIsDead(activeTrack))) {
           deferredReconnect = false;
