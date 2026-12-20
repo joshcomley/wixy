@@ -129,7 +129,14 @@ import { createHeardStore } from "./heardStore";
 import { FRY_GIF_URL, GifFetchError, fetchGifFile, findGifLinks, removeGifLinks } from "./gifLink";
 import { disposeAttachmentMedia, renderAttachments, type RetryResult } from "./mediaRender";
 import { reactionLabel, reactionOrder } from "./reactions";
-import { createVoiceRecorder, LIVE_SLICE_MS, VOICE_SLICE_MS, type VoiceRecorder } from "./recorder";
+import {
+  createVoiceRecorder,
+  LIVE_SLICE_MS,
+  VOICE_SLICE_MS,
+  type VoiceGap,
+  type VoiceMicStatus,
+  type VoiceRecorder,
+} from "./recorder";
 import { renderReplyQuoteContent, replyToFromMessage } from "./replyTo";
 import type { ServerStreamEvent } from "./stream";
 import {
@@ -754,6 +761,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         /** A live voice note (spec/server-chat/07) whose message went out when recording began:
          * `finish()` then only completes the upload, and nothing is posted again. */
         liveMessage: Message | null;
+        /** The microphone dropouts of the finished recording, sent with it. */
+        readonly gaps: readonly VoiceGap[];
       }
     | null = null;
   let voiceSendBusy = false;
@@ -879,6 +888,49 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   function showLiveNotice(text: string | null): void {
     liveNotice.textContent = text ?? "";
     liveNotice.hidden = text === null;
+  }
+  // The microphone cut out during a recording: stays, with a summary, until the note is sent,
+  // discarded or a new recording starts.
+  const micGapBanner = documentRef.createElement("p");
+  micGapBanner.className = "wx-srv-mic-gap-banner";
+  micGapBanner.hidden = true;
+  micGapBanner.setAttribute("role", "status");
+  micGapBanner.setAttribute("aria-live", "polite");
+  const micLevel = documentRef.createElement("span");
+  micLevel.className = "wx-srv-mic-level";
+  micLevel.setAttribute("aria-hidden", "true");
+  function clearMicBanner(): void {
+    micGapBanner.hidden = true;
+    micGapBanner.textContent = "";
+    micGapBanner.classList.remove("wx-srv-mic-gap-banner--cutout");
+    micLevel.style.setProperty("--wx-srv-mic-level", "0");
+    micLevel.classList.remove("wx-srv-mic-level--cutout");
+  }
+  function showMicStatus(status: VoiceMicStatus): void {
+    micLevel.style.setProperty("--wx-srv-mic-level", status.level.toFixed(2));
+    micLevel.classList.toggle("wx-srv-mic-level--cutout", status.cutout);
+    const gaps = status.gaps;
+    const last = gaps[gaps.length - 1];
+    if (last === undefined) {
+      micGapBanner.hidden = true;
+      micGapBanner.textContent = "";
+      return;
+    }
+    const lostS = gaps.reduce((total, [startMs, endMs]) => total + Math.max(1, Math.round((endMs - startMs) / 1000)), 0);
+    const paused = voiceRecorder?.state === "paused";
+    let text: string;
+    if (status.cutout) {
+      text = gaps.length === 1
+        ? `Microphone cut out at ${formatVoiceTime(last[0])} — reconnecting…`
+        : `Microphone cut out again at ${formatVoiceTime(last[0])} — reconnecting… (${gaps.length} gaps)`;
+    } else if (gaps.length === 1) {
+      text = `Microphone cut out at ${formatVoiceTime(last[0])} (${lostS}s gap) — ${paused ? "reconnected, paused" : "reconnected & recording"}`;
+    } else {
+      text = `Microphone cut out ${gaps.length} times (${lostS}s lost) — ${paused ? "reconnected, paused" : "reconnected & recording"}`;
+    }
+    micGapBanner.textContent = text;
+    micGapBanner.classList.toggle("wx-srv-mic-gap-banner--cutout", status.cutout);
+    micGapBanner.hidden = false;
   }
   // Long-press the mic to choose Voice note or Live voice note (spec/server-chat/07 §1).
   const modeMenu: VoiceModeMenu = createVoiceModeMenu({
@@ -1242,6 +1294,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         recordingLive ? `LIVE · ${formatRecordingTime(elapsedMs)}` : `Recording ${formatRecordingTime(elapsedMs)}`,
         recordingLive,
       );
+      recordingStatus.appendChild(micLevel);
       pauseRecordingButton.hidden = !(voiceRecorder?.supportsPause ?? true);
       pauseRecordingButton.innerHTML = PAUSE_LINE_ICON;
       pauseRecordingButton.title = "Pause recording";
@@ -1319,6 +1372,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       mimeType: recordingMimeType,
       deviceId: identity.getDeviceId(),
       onLocked: () => hooks.lockNow("unauthorized"),
+      getGaps: () => voiceRecorder?.gaps ?? [],
     });
     for (const slice of slices) normal.push(slice.blob, slice.index, slice.elapsedMs);
     liveUploader = normal;
@@ -1410,12 +1464,14 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       sliceMs: () => (voiceMode === "live" ? LIVE_SLICE_MS : VOICE_SLICE_MS),
       flushOnPause: () => recordingLive,
       onTimer: (elapsedMs) => updateRecorderUi(elapsedMs),
+      onMicStatus: showMicStatus,
       onStart: ({ mimeType }) => {
         // The recording is uploaded while it is made. A server that refuses a live upload just
         // means this note goes the ordinary way at stop (the kept recording is uploaded whole).
         void liveUploader?.cancel();
         liveSend = null;
         showLiveNotice(null);
+        clearMicBanner();
         recordingLive = voiceMode === "live";
         recordingMimeType = mimeType.split(";")[0] || "audio/webm";
         liveUploader = createServerLiveUploader(() => currentSession, {
@@ -1423,6 +1479,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           deviceId: identity.getDeviceId(),
           ...(recordingLive ? { listen: true } : {}),
           onLocked: () => hooks.lockNow("unauthorized"),
+          getGaps: () => voiceRecorder?.gaps ?? [],
         });
         if (recordingLive) beginLiveSend(liveUploader);
         updateRecorderUi();
@@ -1447,6 +1504,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
             void live?.cancel();
           }
           composer.setError("Too short. Record for at least one second.");
+          clearMicBanner();
           updateRecorderUi();
           return;
         }
@@ -1472,6 +1530,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           wyrSeq: send !== null ? send.wyrSeq : chatTargetNow(),
           live,
           liveMessage: send?.message ?? null,
+          gaps: recording.gaps ?? [],
         };
         void sendVoiceNote();
         updateRecorderUi();
@@ -1484,6 +1543,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         const send = liveSend;
         liveSend = null;
         recordingLive = false;
+        clearMicBanner();
         if (send !== null) send.cancelled = true;
         if (send?.message != null) {
           // A live note that went out is deleted for everyone: the normal message delete ends the
@@ -1653,6 +1713,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   composer.element.appendChild(voiceFailureRow);
   composer.element.appendChild(liveDeleteConfirm);
   composer.element.appendChild(liveNotice);
+  composer.element.appendChild(micGapBanner);
 
   // -- Reply bar (round 2 ruling item 10 §(4)) ------------------------------
   // Above the input row. Hidden by default (mount/hide, not append/remove —
@@ -2669,6 +2730,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     // A live upload still on the server (the send never got as far as completing it) goes too.
     void pendingVoiceNote?.live?.cancel();
     pendingVoiceNote = null;
+    clearMicBanner();
     setVoiceRetryOffered(false);
     composer.setError(message);
     updateRecorderUi();
@@ -2692,14 +2754,17 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         // Throws ServerLockedError if the session died: the note stays pending and the next
         // unlock calls this again, carrying on where the live upload stopped.
         const listened = pending.live.listening === true;
-        const completed = await pending.live.finish();
+        const completed = await pending.live.finish(pending.gaps);
         pending.live = null;
         if (completed !== null) {
           pending.attachmentId = completed.id;
           if (pending.liveMessage !== null) {
             // A live note: its message went out when recording began and now holds the finished
             // attachment (the server follows with message_updated). Nothing more to send.
-            if (pendingVoiceNote === pending) pendingVoiceNote = null;
+            if (pendingVoiceNote === pending) {
+              pendingVoiceNote = null;
+              clearMicBanner();
+            }
             return;
           }
         } else if (listened) {
@@ -2721,7 +2786,10 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           pending.file,
           "voice",
           session,
-          { ...(durationS === undefined ? {} : { durationS }) },
+          {
+            ...(durationS === undefined ? {} : { durationS }),
+            ...(pending.gaps.length > 0 ? { gaps: pending.gaps } : {}),
+          },
         );
         pending.attachmentId = attachment.id;
       }
@@ -2763,6 +2831,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       }
       if (pendingVoiceNote !== pending) return;
       pendingVoiceNote = null;
+      clearMicBanner();
       addConfirmed(result.message);
       renderThreadList();
       gameFloat.noteSent(result.message.wyrRef ?? null);
@@ -4857,6 +4926,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       recordingLive = false;
       voiceRecorder?.detach();
       voiceRecorder = null;
+      clearMicBanner();
       unsentCards.clear();
       modeMenu.close();
       liveDeleteConfirm.hidden = true;
@@ -4990,6 +5060,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       pendingVoiceNote?.live?.abandon();
       voiceRecorder?.detach();
       voiceRecorder = null;
+      clearMicBanner();
       unsentCards.clear();
       closeUnheardView();
       closeUnheardNav();

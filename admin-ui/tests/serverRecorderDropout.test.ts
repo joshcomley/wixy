@@ -1,0 +1,464 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createVoiceRecorder,
+  type AnalyserNodeLike,
+  type AudioContextLike,
+  type AudioNodeLike,
+  type StreamDestinationLike,
+  type VoiceMicStatus,
+  type VoiceRecording,
+} from "../src/server/recorder";
+
+// Microphone dropout detection, hot-swap and sound-confirmed reconnect (Opus ruling d3e7fdb1).
+
+const T0 = 1_000_000;
+
+class FakeTrack {
+  readyState: "live" | "ended" = "live";
+  muted = false;
+  stopped = false;
+  private readonly listeners = new Map<string, Set<() => void>>();
+  constructor(private readonly log: string[], readonly name: string) {}
+  stop(): void {
+    this.stopped = true;
+    this.readyState = "ended";
+    this.log.push(`stop:${this.name}`);
+  }
+  addEventListener(type: string, listener: () => void): void {
+    let set = this.listeners.get(type);
+    if (!set) this.listeners.set(type, (set = new Set()));
+    set.add(listener);
+  }
+  removeEventListener(type: string, listener: () => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+  fire(type: "ended" | "mute" | "unmute"): void {
+    if (type === "ended") this.readyState = "ended";
+    if (type === "mute") this.muted = true;
+    if (type === "unmute") this.muted = false;
+    for (const listener of [...(this.listeners.get(type) ?? [])]) listener();
+  }
+}
+
+class FakeStream {
+  constructor(readonly track: FakeTrack) {}
+  getTracks(): FakeTrack[] {
+    return [this.track];
+  }
+  getAudioTracks(): FakeTrack[] {
+    return [this.track];
+  }
+}
+
+class FakeRecorder {
+  readonly mimeType = "audio/webm";
+  state = "inactive";
+  ondataavailable: ((event: BlobEvent) => void) | null = null;
+  onstop: (() => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  start = vi.fn(() => {
+    this.state = "recording";
+  });
+  pause = vi.fn(() => {
+    this.state = "paused";
+  });
+  resume = vi.fn(() => {
+    this.state = "recording";
+  });
+  requestData = vi.fn();
+  stop = vi.fn(() => {
+    this.state = "inactive";
+    this.ondataavailable?.({ data: new Blob(["voice"]) } as BlobEvent);
+    this.onstop?.();
+  });
+  static last: FakeRecorder;
+  static streams: unknown[] = [];
+  constructor(stream: unknown) {
+    FakeRecorder.last = this;
+    FakeRecorder.streams.push(stream);
+  }
+}
+
+interface World {
+  readonly log: string[];
+  readonly audio: { level: number };
+  readonly ctx: FakeContext;
+  readonly tracks: FakeTrack[];
+  readonly gum: ReturnType<typeof vi.fn>;
+  readonly statuses: VoiceMicStatus[];
+  gumPlan: Array<"ok" | "reject" | "dead">;
+}
+
+class FakeContext implements AudioContextLike {
+  state = "running";
+  readonly destinationStream = { id: "destination-stream", getTracks: () => [] } as unknown as MediaStream;
+  readonly sources: Array<{ stream: MediaStream; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
+  readonly analyser: {
+    fftSize: number;
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+    getFloatTimeDomainData(buffer: Float32Array): void;
+  };
+  readonly destination = {
+    stream: this.destinationStream,
+    channelCount: 2,
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+  };
+  resume = vi.fn(async () => {
+    if (this.resumable) this.state = "running";
+  });
+  close = vi.fn(async () => {
+    this.state = "closed";
+  });
+  resumable = true;
+  constructor(audio: { level: number }) {
+    this.analyser = {
+      fftSize: 1024,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      getFloatTimeDomainData(buffer: Float32Array) {
+        buffer.fill(0);
+        buffer[0] = audio.level;
+      },
+    };
+  }
+  get currentTime(): number {
+    return (Date.now() - T0) / 1000;
+  }
+  createAnalyser(): AnalyserNodeLike {
+    return this.analyser as unknown as AnalyserNodeLike;
+  }
+  createMediaStreamSource(stream: MediaStream): AudioNodeLike {
+    const node = { stream, connect: vi.fn(), disconnect: vi.fn() };
+    this.sources.push(node);
+    return node as unknown as AudioNodeLike;
+  }
+  createMediaStreamDestination(): StreamDestinationLike {
+    return this.destination as unknown as StreamDestinationLike;
+  }
+}
+
+function world(opts: { ctxState?: string; resumable?: boolean; plan?: World["gumPlan"] } = {}): World {
+  const log: string[] = [];
+  const audio = { level: 0.1 };
+  const ctx = new FakeContext(audio);
+  if (opts.ctxState !== undefined) ctx.state = opts.ctxState;
+  if (opts.resumable !== undefined) ctx.resumable = opts.resumable;
+  const tracks: FakeTrack[] = [];
+  const w: World = {
+    log,
+    audio,
+    ctx,
+    tracks,
+    statuses: [],
+    gumPlan: opts.plan ?? [],
+    gum: vi.fn(),
+  };
+  w.gum.mockImplementation(async () => {
+    log.push("gum");
+    const step = w.gumPlan.shift() ?? "ok";
+    if (step === "reject") throw new Error("NotReadableError");
+    const track = new FakeTrack(log, `t${tracks.length}`);
+    if (step === "dead") track.readyState = "ended";
+    tracks.push(track);
+    return new FakeStream(track) as unknown as MediaStream;
+  });
+  return w;
+}
+
+function make(w: World, extra: Partial<Parameters<typeof createVoiceRecorder>[0]> = {}) {
+  const stops: VoiceRecording[] = [];
+  const recorder = createVoiceRecorder({
+    hooks: { suspend: () => () => undefined },
+    mediaDevices: { getUserMedia: w.gum as never },
+    mediaRecorder: FakeRecorder as never,
+    audioContext: () => w.ctx,
+    wakeLock: { request: vi.fn(async () => ({ release: vi.fn(async () => undefined) }) as never) },
+    document: new EventTarget() as never,
+    stallThresholdMs: 10 ** 9,
+    onMicStatus: (status) => w.statuses.push(status),
+    onStop: (recording) => stops.push(recording),
+    ...extra,
+  });
+  return { recorder, stops };
+}
+
+const lastStatus = (w: World): VoiceMicStatus => w.statuses[w.statuses.length - 1]!;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(T0);
+  FakeRecorder.streams = [];
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("Web Audio bridge (rule 2)", () => {
+  it("records through a MediaStreamDestination while the AudioContext runs", async () => {
+    const w = world();
+    const { recorder } = make(w);
+    await recorder.start();
+    expect(FakeRecorder.streams[0]).toBe(w.ctx.destinationStream);
+    expect(w.ctx.sources).toHaveLength(1);
+    expect(w.ctx.destination.channelCount).toBe(1);
+    recorder.stop();
+    expect(w.ctx.close).toHaveBeenCalled();
+  });
+
+  it("closes a context that stays suspended and records straight from the microphone", async () => {
+    const w = world({ ctxState: "suspended", resumable: false });
+    const { recorder } = make(w);
+    await recorder.start();
+    expect(w.ctx.resume).toHaveBeenCalled();
+    expect(w.ctx.close).toHaveBeenCalled();
+    expect(FakeRecorder.streams[0]).toBe((await w.gum.mock.results[0]!.value) as unknown);
+    expect(recorder.state).toBe("recording");
+    recorder.cancel();
+  });
+
+  it("works without any AudioContext at all", async () => {
+    const w = world();
+    const { recorder } = make(w, { audioContext: () => null });
+    await recorder.start();
+    expect(FakeRecorder.streams[0]).not.toBe(w.ctx.destinationStream);
+    recorder.cancel();
+  });
+});
+
+describe("a dead microphone (rule 1)", () => {
+  it("opens a gap on `ended`, stops the old track BEFORE re-acquiring, and closes only on sound", async () => {
+    const w = world();
+    const { recorder, stops } = make(w);
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    const dead = w.tracks[0]!;
+    w.audio.level = 0;
+    dead.fire("ended");
+    expect(lastStatus(w).cutout).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    // The old track was stopped, and only then was a new one requested.
+    expect(w.log).toEqual(["gum", "stop:t0", "gum"]);
+    expect(w.ctx.sources).toHaveLength(2);
+    expect(w.ctx.sources[0]!.disconnect).toHaveBeenCalled();
+    // A fresh track is not a reconnect: still a cutout while it delivers silence.
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(lastStatus(w).cutout).toBe(true);
+    expect(recorder.gaps).toHaveLength(1);
+    expect(recorder.gaps[0]![0]).toBe(10_000);
+    // Real sound arrives: the gap closes.
+    w.audio.level = 0.2;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(lastStatus(w).cutout).toBe(false);
+    expect(lastStatus(w).gaps).toHaveLength(1);
+    const [start, end] = lastStatus(w).gaps[0]!;
+    expect(start).toBe(10_000);
+    expect(end).toBeGreaterThanOrEqual(13_000);
+    expect(end).toBeLessThanOrEqual(13_500);
+    recorder.stop();
+    expect(stops[0]!.gaps).toEqual([[start, end]]);
+    expect(FakeRecorder.last.pause).not.toHaveBeenCalled();
+  });
+
+  it("keeps the gap open and retries when the microphone cannot be re-acquired", async () => {
+    const w = world({ plan: ["ok", "reject", "reject", "ok"] });
+    const { recorder } = make(w);
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    w.audio.level = 0;
+    w.tracks[0]!.fire("ended");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.gum).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(w.gum).toHaveBeenCalledTimes(3);
+    expect(lastStatus(w).cutout).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(w.gum).toHaveBeenCalledTimes(4);
+    expect(lastStatus(w).cutout).toBe(true);
+    w.audio.level = 0.3;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(lastStatus(w).cutout).toBe(false);
+    expect(recorder.gaps).toHaveLength(1);
+    expect(recorder.gaps[0]![0]).toBe(5_000);
+    recorder.cancel();
+  });
+
+  it("a mute that comes back with sound inside the grace needs no new microphone", async () => {
+    const w = world();
+    const { recorder } = make(w);
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(4_000);
+    w.audio.level = 0;
+    w.tracks[0]!.fire("mute");
+    expect(lastStatus(w).cutout).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    w.tracks[0]!.fire("unmute");
+    w.audio.level = 0.1;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(lastStatus(w).cutout).toBe(false);
+    expect(w.gum).toHaveBeenCalledTimes(1);
+    expect(recorder.gaps).toHaveLength(1);
+    expect(recorder.gaps[0]![0]).toBe(4_000);
+    recorder.cancel();
+  });
+
+  it("a mute that does not come back is replaced after the grace", async () => {
+    const w = world();
+    const { recorder } = make(w);
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(4_000);
+    w.audio.level = 0;
+    w.tracks[0]!.fire("mute");
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(w.gum).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(w.gum).toHaveBeenCalledTimes(2);
+    expect(w.log).toEqual(["gum", "stop:t0", "gum"]);
+    recorder.cancel();
+  });
+
+  it("a swapped-in microphone that stays silent is replaced again", async () => {
+    const w = world();
+    const { recorder } = make(w);
+    await recorder.start();
+    w.audio.level = 0;
+    w.tracks[0]!.fire("ended");
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(w.gum.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(w.log.slice(0, 5)).toEqual(["gum", "stop:t0", "gum", "stop:t1", "gum"]);
+    recorder.cancel();
+  });
+
+  it("closes a still-open gap when the note is stopped", async () => {
+    const w = world({ plan: ["ok", "reject", "reject", "reject", "reject", "reject", "reject"] });
+    const { recorder, stops } = make(w);
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(2_000);
+    w.audio.level = 0;
+    w.tracks[0]!.fire("ended");
+    await vi.advanceTimersByTimeAsync(6_000);
+    recorder.stop();
+    expect(stops).toHaveLength(1);
+    const gaps = stops[0]!.gaps;
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]![0]).toBe(2_000);
+    expect(gaps[0]![1]).toBeGreaterThanOrEqual(8_000);
+    expect(recorder.gaps).toEqual(gaps);
+  });
+
+  it("never auto-pauses the recorder through a 25 s outage", async () => {
+    const w = world({ plan: ["ok", ...Array<"reject">(40).fill("reject")] });
+    const { recorder } = make(w);
+    await recorder.start();
+    w.audio.level = 0;
+    w.tracks[0]!.fire("ended");
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(recorder.state).toBe("recording");
+    expect(FakeRecorder.last.pause).not.toHaveBeenCalled();
+    expect(lastStatus(w).cutout).toBe(true);
+    recorder.cancel();
+  });
+
+  it("direct recording marks a mute as a gap and closes it on unmute", async () => {
+    const w = world();
+    const { recorder } = make(w, { audioContext: () => null });
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    w.tracks[0]!.fire("mute");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(lastStatus(w).cutout).toBe(true);
+    w.tracks[0]!.fire("unmute");
+    expect(lastStatus(w).cutout).toBe(false);
+    expect(w.gum).toHaveBeenCalledTimes(1);
+    expect(recorder.gaps).toEqual([[3_000, 5_000]]);
+    recorder.cancel();
+  });
+});
+
+describe("seven seconds of exact zero (rule 1)", () => {
+  it("refreshes the microphone quietly and records NO gap when it comes back live", async () => {
+    const w = world();
+    const { recorder } = make(w);
+    await recorder.start();
+    w.audio.level = 0;
+    await vi.advanceTimersByTimeAsync(7_500);
+    expect(w.log).toEqual(["gum", "stop:t0", "gum"]);
+    expect(w.statuses.every((status) => !status.cutout)).toBe(true);
+    expect(recorder.gaps).toEqual([]);
+    // It does not spam refreshes faster than once per window.
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(w.gum).toHaveBeenCalledTimes(2);
+    recorder.cancel();
+  });
+
+  it("is a gap only when re-acquiring fails, dated from when the refresh began", async () => {
+    const w = world({ plan: ["ok", "reject", "reject", "ok"] });
+    const { recorder } = make(w);
+    await recorder.start();
+    w.audio.level = 0;
+    await vi.advanceTimersByTimeAsync(7_500);
+    expect(lastStatus(w).cutout).toBe(true);
+    expect(recorder.gaps).toHaveLength(1);
+    const startedAt = recorder.gaps[0]![0];
+    expect(startedAt).toBeGreaterThanOrEqual(7_000);
+    expect(startedAt).toBeLessThanOrEqual(7_500);
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(w.gum).toHaveBeenCalledTimes(4);
+    w.audio.level = 0.1;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(lastStatus(w).cutout).toBe(false);
+    expect(lastStatus(w).gaps[0]![0]).toBe(startedAt);
+    recorder.cancel();
+  });
+
+  it("a dead track handed back by the refresh also opens the gap", async () => {
+    const w = world({ plan: ["ok", "dead", "ok"] });
+    const { recorder } = make(w);
+    await recorder.start();
+    w.audio.level = 0;
+    await vi.advanceTimersByTimeAsync(7_500);
+    expect(lastStatus(w).cutout).toBe(true);
+    recorder.cancel();
+  });
+
+  it("a user pause freezes the flatline clock", async () => {
+    const w = world();
+    const { recorder } = make(w);
+    await recorder.start();
+    w.audio.level = 0;
+    await vi.advanceTimersByTimeAsync(3_000);
+    recorder.pause();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(w.gum).toHaveBeenCalledTimes(1);
+    recorder.resume();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(w.gum).toHaveBeenCalledTimes(1);
+    recorder.cancel();
+  });
+});
+
+describe("wake lock", () => {
+  it("is requested again when the page becomes visible after the browser released it", async () => {
+    const w = world();
+    const sentinel = Object.assign(new EventTarget(), { released: false, release: vi.fn(async () => undefined) });
+    const request = vi.fn(async () => sentinel as never);
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    const { recorder } = make(w, { wakeLock: { request }, document: doc as never });
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(1);
+    // Still held: a visibility change does not ask again.
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(1);
+    // The browser released it (page hidden): coming back asks again.
+    sentinel.released = true;
+    sentinel.dispatchEvent(new Event("release"));
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(2);
+    recorder.cancel();
+  });
+});

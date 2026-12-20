@@ -22,6 +22,7 @@ import {
   type UploadInit,
   type UploadOptions,
 } from "./upload";
+import type { VoiceGap } from "./recorder";
 
 /** Fetch relative to the server-chat API base (`/uploads/...`), already authenticated. */
 export type LiveFetch = (path: string, init: RequestInit) => Promise<Response>;
@@ -47,6 +48,9 @@ export interface LiveVoiceUploaderOptions {
   readonly patienceMs?: number;
   /** A slice upload found the session dead (401) while no caller was waiting on it. */
   readonly onLocked?: () => void;
+  /** The sender's microphone dropouts so far, read at every slice PUT and when the note is
+   * completed, so listeners and an interrupted (unsent) note see them as they happen. */
+  readonly getGaps?: () => readonly VoiceGap[];
   readonly retryDelayMs?: number;
   readonly sleep?: (milliseconds: number) => Promise<void>;
   readonly now?: () => number;
@@ -76,9 +80,10 @@ export interface LiveVoiceUploader {
    * Flush every slice and complete the upload. Resolves the attachment, or `null` when the live
    * upload failed for good (it is already deleted) and the caller must upload the whole
    * recording itself. Throws `ServerLockedError` when the session died: nothing is lost, and
-   * calling `finish()` again after the next unlock carries on where it stopped.
+   * calling `finish()` again after the next unlock carries on where it stopped. `gaps` are the
+   * recording's final microphone dropouts (default: what `getGaps` reports now).
    */
-  finish(): Promise<UploadAttachment | null>;
+  finish(gaps?: readonly VoiceGap[]): Promise<UploadAttachment | null>;
   /** Discard: stop and DELETE the server's partial recording. */
   cancel(): Promise<void>;
   /** The chat locked: stop without deleting, so the recording is offered back as an unsent
@@ -242,6 +247,7 @@ export function createLiveVoiceUploader(opts: LiveVoiceUploaderOptions): LiveVoi
             signal: undefined,
             options: chunkOptions,
             durationMs: slice.elapsedMs,
+            ...currentGaps(),
           });
           break;
         } catch (error) {
@@ -300,6 +306,7 @@ export function createLiveVoiceUploader(opts: LiveVoiceUploaderOptions): LiveVoi
           signal: undefined,
           options: chunkOptions,
           durationMs: slice.elapsedMs,
+          ...currentGaps(),
         });
         if (result !== null) return false;
       } catch (error) {
@@ -310,7 +317,17 @@ export function createLiveVoiceUploader(opts: LiveVoiceUploaderOptions): LiveVoi
     return true;
   }
 
-  async function complete(id: string): Promise<UploadAttachment | null> {
+  function currentGaps(): { readonly gaps?: readonly VoiceGap[] } {
+    let gaps: readonly VoiceGap[] | undefined;
+    try {
+      gaps = opts.getGaps?.();
+    } catch {
+      gaps = undefined;
+    }
+    return gaps !== undefined && gaps.length > 0 ? { gaps } : {};
+  }
+
+  async function complete(id: string, gaps: readonly VoiceGap[]): Promise<UploadAttachment | null> {
     const chunkCount = slices.length;
     for (let attempt = 0; attempt < MAX_COMPLETE_ATTEMPTS; attempt += 1) {
       let response: Response;
@@ -318,7 +335,7 @@ export function createLiveVoiceUploader(opts: LiveVoiceUploaderOptions): LiveVoi
         response = await opts.fetch(`${endpoint}/${id}/complete`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chunkCount }),
+          body: JSON.stringify({ chunkCount, ...(gaps.length > 0 ? { gaps } : {}) }),
         });
       } catch (error) {
         if (error instanceof ServerLockedError) throw error;
@@ -432,7 +449,7 @@ export function createLiveVoiceUploader(opts: LiveVoiceUploaderOptions): LiveVoi
       void ensurePump();
     },
 
-    async finish(): Promise<UploadAttachment | null> {
+    async finish(gaps?: readonly VoiceGap[]): Promise<UploadAttachment | null> {
       if (phase() === "done") return attachment;
       haltedValue = null;
       while (phase() === "open" && halted() === null && (nextToSend < slices.length || pumping() !== null)) {
@@ -447,7 +464,8 @@ export function createLiveVoiceUploader(opts: LiveVoiceUploaderOptions): LiveVoi
       if (lockedError !== null) throw lockedError;
       if (phase() !== "open") return null;
       const id = remoteId;
-      const result = id === null ? null : await complete(id);
+      const finalGaps = gaps ?? currentGaps().gaps ?? [];
+      const result = id === null ? null : await complete(id, finalGaps);
       if (result === null) {
         fail();
         await settledDeletion();

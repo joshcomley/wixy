@@ -398,7 +398,7 @@ class TestActivationTool:
         probe = am.MachineProbe(root=root, repo=REPO_ROOT)
         assert probe._active_slot() == "blue"
         assert probe._slot_schema("blue") == 24 and probe._slot_schema("green") is None
-        assert probe._db_versions() == [24]
+        assert probe._db_versions() == [25]
         assert probe.non_classic_round_count() == 1
         probe.write_env("A=1\n")
         assert probe.read_env() == "A=1\n"

@@ -474,7 +474,7 @@ def view_for(
 
 class TestSchema:
     def test_the_latest_schema_version_is_24(self) -> None:
-        assert _LATEST_SCHEMA_VERSION == 24  # v22+v23 live voice, v24 Cookout modes
+        assert _LATEST_SCHEMA_VERSION == 25  # v22+v23 live voice, v24 Cookout mode, v25 voice gaps
 
     def test_a_fresh_database_has_the_three_tables(
         self, store: LiveChatStore, db_path: Path

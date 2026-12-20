@@ -43,6 +43,8 @@ export type ServerMessage =
       readonly durationMs: number;
       readonly peaksFrom: number;
       readonly peaks: readonly number[];
+      /** The sender's microphone dropouts so far (`[startMs, endMs]`); absent on an older server. */
+      readonly gaps?: readonly (readonly [number, number])[];
     }
   | { readonly type: "eof"; readonly attachmentId: string; readonly sampleIndex: number }
   | { readonly type: "error"; readonly attachmentId: string | null; readonly code: LiveVoiceErrorCode };
@@ -74,6 +76,20 @@ function isCount(value: unknown): value is number {
 }
 
 /** Returns the message, or `null` for anything that is not a well-formed message of a known type. */
+/** Valid `[startMs, endMs]` pairs only; an odd item is dropped, never the whole message. */
+function parseGaps(raw: unknown): (readonly [number, number])[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const gaps: (readonly [number, number])[] = [];
+  for (const item of raw as unknown[]) {
+    if (!Array.isArray(item) || item.length !== 2) continue;
+    const [start, end] = item as unknown[];
+    if (typeof start !== "number" || typeof end !== "number") continue;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) continue;
+    gaps.push([start, end]);
+  }
+  return gaps;
+}
+
 export function parseServerMessage(text: string): ServerMessage | null {
   if (text.length > MAX_TEXT_BYTES) return null;
   let raw: unknown;
@@ -99,6 +115,7 @@ export function parseServerMessage(text: string): ServerMessage | null {
         if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 255) return null;
         clean.push(Math.round(value));
       }
+      const gaps = parseGaps(raw["gaps"]);
       return {
         type: "state",
         attachmentId: id,
@@ -106,6 +123,7 @@ export function parseServerMessage(text: string): ServerMessage | null {
         durationMs: raw["durationMs"],
         peaksFrom: raw["peaksFrom"],
         peaks: clean,
+        ...(gaps === undefined ? {} : { gaps }),
       };
     }
     case "eof": {

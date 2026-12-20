@@ -6,6 +6,7 @@ stale row across an `anyio.to_thread.run_sync` boundary and mutate it in place.
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -20,6 +21,10 @@ database column stays `processing` for it (its `CHECK` cannot be widened in plac
 `live_state` column marks it), so every `status IN ('processing','ready')` rule keeps accepting a
 live note, while `claim_processing` skips it until the live phase ends."""
 LiveState = Literal["recording", "paused"]
+VoiceGap = tuple[int, int]
+"""A microphone-dropout range of a voice note: integer milliseconds `(start_ms, end_ms)`."""
+MAX_VOICE_GAPS = 64
+_MAX_VOICE_GAP_INPUT = 256
 TranscriptStatus = Literal["pending", "done", "failed"]
 EventType = Literal["message", "message_updated", "message_deleted", "wiped"]
 """§17.2 amendment A1: `message_deleted`/`wiped` are P8's future events (delete a
@@ -133,6 +138,8 @@ class AttachmentRow:
     transcript: TranscriptRow | None = None
     view_once_renditions: tuple[str, ...] | None = None
     live_state: LiveState | None = None
+    voice_gaps: tuple[VoiceGap, ...] = ()
+    """A voice note's microphone-dropout ranges (schema v25); written only at promotion."""
     """Set only while the note is being recorded (`status == "live"`): the sender is `recording` or
     `paused` (spec/server-chat/07 §6.1)."""
 
@@ -593,6 +600,8 @@ class UploadRow:
     duration_ms: int | None = None
     """The client's own elapsed-recording figure at its latest slice; only the "unsent voice
     note" list reads it."""
+    voice_gaps: tuple[VoiceGap, ...] = ()
+    """Microphone-dropout ranges the client reported so far (schema v25)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -635,6 +644,40 @@ class AttachmentResult:
     renditions: tuple[str, ...]
     bytes_on_disk: int
     failure: str | None
+
+
+def sanitize_voice_gaps(raw: object, *, cap_ms: int = 4 * 60 * 60 * 1000) -> tuple[VoiceGap, ...]:
+    """Integer-ms, sorted, merged, bounded gap list from untrusted input. Never raises:
+    anything malformed is ignored (a bad `gaps` value must never turn into a 422)."""
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    spans: list[tuple[int, int]] = []
+    for item in raw[:_MAX_VOICE_GAP_INPUT]:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            continue
+        a, b = item
+        if isinstance(a, bool) or isinstance(b, bool):
+            continue
+        if not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
+            continue
+        try:
+            if not (math.isfinite(a) and math.isfinite(b)):
+                continue
+            start = max(0, min(cap_ms, int(round(float(a)))))
+            end = max(0, min(cap_ms, int(round(float(b)))))
+        except OverflowError, ValueError:
+            continue
+        if end <= start:
+            continue
+        spans.append((start, end))
+    spans.sort()
+    merged: list[tuple[int, int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return tuple(merged[:MAX_VOICE_GAPS])
 
 
 def transcript_json(row: TranscriptRow | None) -> JsonObject | None:
@@ -712,6 +755,16 @@ def attachment_json(row: AttachmentRow, signer: MediaUrlSigner) -> JsonObject:
             "text": row.transcript.text or "",
             "tail": live_tail(row.id),
         }
+    gaps_out: list[JsonValue] | None = None
+    if row.kind == "voice" and row.voice_gaps:
+        clamped: tuple[VoiceGap, ...]
+        if row.duration_s is not None and row.duration_s > 0:
+            cap = max(1, int(round(row.duration_s * 1000)))
+            clamped = sanitize_voice_gaps(list(row.voice_gaps), cap_ms=cap)
+        else:
+            clamped = row.voice_gaps
+        if clamped:
+            gaps_out = [[s, e] for s, e in clamped]
     data: JsonObject = {
         "id": row.id,
         "kind": row.kind,
@@ -720,6 +773,7 @@ def attachment_json(row: AttachmentRow, signer: MediaUrlSigner) -> JsonObject:
         "height": row.height,
         "durationS": row.duration_s,
         "peaks": list(row.peaks) if row.peaks is not None else None,
+        "gaps": gaps_out,
         "urls": urls,
         "animated": animated,
         "retryable": attachment_retryable(row, now=time.time()),

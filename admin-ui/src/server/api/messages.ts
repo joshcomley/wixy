@@ -25,6 +25,8 @@ export interface Attachment {
   readonly height: number | null;
   readonly durationS: number | null;
   readonly peaks: readonly number[] | null;
+  /** A voice note's microphone dropouts, `[[startMs, endMs], ...]` (integer ms), or null/absent for none. */
+  readonly gaps?: readonly (readonly [number, number])[] | null;
   readonly urls: {
     readonly full?: string;
     readonly thumb?: string;

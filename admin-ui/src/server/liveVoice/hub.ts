@@ -41,6 +41,8 @@ export interface LiveVoiceModel {
   readonly durationMs: number;
   /** One bucket (0..255) per second, oldest first. */
   readonly peaks: readonly number[];
+  /** The sender's microphone dropouts so far, `[startMs, endMs]`. */
+  readonly gaps?: readonly (readonly [number, number])[];
 }
 
 export interface LiveAudioStatus {
@@ -273,7 +275,8 @@ export function createLiveVoiceHub(deps: LiveVoiceHubDeps): LiveVoiceHub {
     const peaks = message.peaksFrom === previous.length
       ? [...previous, ...message.peaks]
       : [...previous.slice(0, message.peaksFrom), ...message.peaks];
-    const model: LiveVoiceModel = { state: message.state, durationMs: message.durationMs, peaks };
+    const gaps = message.gaps ?? entry.model?.gaps ?? [];
+    const model: LiveVoiceModel = { state: message.state, durationMs: message.durationMs, peaks, gaps };
     entry.model = model;
     for (const watcher of entry.listeners) watcher.onModel(model);
   }

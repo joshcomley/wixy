@@ -12,7 +12,7 @@ import re
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import anyio
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -27,8 +27,10 @@ from wixy_server.livechat.media_queue import failed_original_path
 from wixy_server.livechat.models import (
     AttachmentRow,
     UploadRow,
+    VoiceGap,
     attachment_json,
     attachment_retryable,
+    sanitize_voice_gaps,
 )
 from wixy_server.livechat.notifier import LiveChatNotifier
 from wixy_server.livechat.store import LiveChatStore, TooManyLiveError
@@ -56,6 +58,9 @@ class InitUploadIn(BaseModel):
     listen: bool = False
     """spec/server-chat/07 §6.1: other people may hear the recording as it is made. Needs `live`;
     the attachment row (status `live`) is created with the upload."""
+    gaps: Any = None
+    """A voice note's microphone-dropout ranges `[[startMs, endMs], ...]`. Typed `Any` on purpose:
+    anything malformed is sanitised away, never a 422."""
 
 
 @router.post("/uploads", response_model=None)
@@ -94,6 +99,7 @@ async def init_upload(body: InitUploadIn, request: Request) -> JSONResponse:
             live=body.live,
             device_id=body.deviceId,
             listen=body.listen,
+            voice_gaps=sanitize_voice_gaps(body.gaps) if body.kind == "voice" else (),
         )
 
     try:
@@ -171,11 +177,13 @@ async def put_chunk(
     index: int,
     request: Request,
     durationMs: Annotated[int | None, Query(ge=0)] = None,
+    gaps: Annotated[str | None, Query()] = None,
 ) -> Response:
     """One chunk of an upload. For a live upload (spec/server-chat/06 §2.1) the index must be the
     next missing one or an existing one; a gap is 409 `out_of_order` with `next`, a running size
     over the cap 413 `too_large`, quota / free space 507 `storage_full` (nothing stored), and
-    `durationMs` is the client's elapsed-recording figure, recorded with the arrival time."""
+    `durationMs` is the client's elapsed-recording figure, recorded with the arrival time, and
+    `gaps` the sender's microphone-dropout ranges so far (JSON, sanitised, never a 422)."""
     await require_server_token(request)
     store: LiveChatStore = request.app.state.livechat_store
     paths: ProjectPaths = request.app.state.paths
@@ -207,6 +215,13 @@ async def put_chunk(
         )
 
     upload_dir = paths.server_upload_dir(upload_id)
+
+    parsed_gaps: tuple[VoiceGap, ...] | None = None
+    if gaps is not None and upload.live and len(gaps) <= _GAPS_QUERY_MAX_CHARS:
+        try:
+            parsed_gaps = sanitize_voice_gaps(json.loads(gaps))
+        except ValueError:
+            parsed_gaps = None
 
     if upload.live:
         live_upload = upload
@@ -244,7 +259,11 @@ async def put_chunk(
         uploads.write_chunk(upload_dir, index, data)
         if running_size is not None:
             store.record_live_chunk(
-                upload_id, size_bytes=running_size, duration_ms=durationMs, now=time.time()
+                upload_id,
+                size_bytes=running_size,
+                duration_ms=durationMs,
+                now=time.time(),
+                voice_gaps=parsed_gaps,
             )
 
     # Keep the filesystem write and its post-write row check in one shielded
@@ -281,6 +300,8 @@ async def put_chunk(
         if listened is not None and listened.live_state is not None:
             hub: LiveVoiceHub = request.app.state.livechat_live_voice
             hub.slice_stored(upload_id, index, len(data))
+            if parsed_gaps is not None:
+                hub.set_gaps(upload_id, parsed_gaps)
     return Response(status_code=204)
 
 
@@ -324,31 +345,38 @@ async def set_live_state(upload_id: str, body: LiveStateIn, request: Request) ->
 # ---------------------------------------------------------------------------
 
 
-_COMPLETE_BODY_MAX_BYTES = 1024
+_COMPLETE_BODY_MAX_BYTES = 16_384
+_GAPS_QUERY_MAX_CHARS = 8192
 
 
-def _parse_chunk_count(raw: bytes) -> int | None | Literal["invalid"]:
-    """The optional `{"chunkCount": int}` body of a live upload's `/complete`: `None` when there
-    is no body (or no count) — every present contiguous chunk is then used — `"invalid"` for
-    anything else that is not a positive integer within bounds."""
+def _parse_complete_body(
+    raw: bytes,
+) -> tuple[int | None | Literal["invalid"], tuple[VoiceGap, ...] | None]:
+    """The optional `{"chunkCount": int, "gaps": [[startMs, endMs], ...]}` body of `/complete`.
+    Returns `(chunk_count, gaps)`: `chunk_count` is `None` when there is no body (or no count) —
+    every present contiguous chunk is then used — and `"invalid"` for a body that is too large,
+    not a JSON object, or carries a count that is not a positive integer within bounds. `gaps` is
+    `None` when the key is absent (so the gaps the chunks carried are kept), else sanitised: a
+    malformed `gaps` is never "invalid"."""
     if not raw.strip():
-        return None
+        return None, None
     if len(raw) > _COMPLETE_BODY_MAX_BYTES:
-        return "invalid"
+        return "invalid", None
     try:
         data = json.loads(raw)
     except ValueError:
-        return "invalid"
+        return "invalid", None
     if not isinstance(data, dict):
-        return "invalid"
+        return "invalid", None
+    gaps = sanitize_voice_gaps(data.get("gaps")) if "gaps" in data else None
     count = data.get("chunkCount")
     if count is None:
-        return None
+        return None, gaps
     if isinstance(count, bool) or not isinstance(count, int):
-        return "invalid"
+        return "invalid", gaps
     if not (1 <= count <= uploads.MAX_LIVE_CHUNK_COUNT):
-        return "invalid"
-    return count
+        return "invalid", gaps
+    return count, gaps
 
 
 @router.post("/uploads/{upload_id}/complete", response_model=None)
@@ -364,11 +392,13 @@ async def complete_upload(upload_id: str, request: Request) -> JSONResponse:
 
     upload = await anyio.to_thread.run_sync(lambda: store.get_upload(upload_id))
     chunk_count: int | None = None
-    if upload is not None and upload.live:
-        parsed = _parse_chunk_count(await request.body())
-        if isinstance(parsed, str):
-            raise HTTPException(status_code=422, detail="chunkCount must be a positive integer")
-        chunk_count = parsed
+    voice_gaps: tuple[VoiceGap, ...] | None = None
+    if upload is not None and (upload.live or upload.kind == "voice"):
+        parsed, voice_gaps = _parse_complete_body(await request.body())
+        if upload.live:
+            if isinstance(parsed, str):
+                raise HTTPException(status_code=422, detail="chunkCount must be a positive integer")
+            chunk_count = parsed
 
     def _assemble() -> AttachmentRow:
         return uploads.assemble(
@@ -378,6 +408,7 @@ async def complete_upload(upload_id: str, request: Request) -> JSONResponse:
             chunk_bytes=settings.server_upload_chunk_bytes,
             now=time.time(),
             chunk_count=chunk_count,
+            voice_gaps=voice_gaps,
         )
 
     hub: LiveVoiceHub = request.app.state.livechat_live_voice
@@ -393,7 +424,7 @@ async def complete_upload(upload_id: str, request: Request) -> JSONResponse:
     try:
         if live_note is not None and live_note.live_state is not None:
             # A note others are listening to: the live phase ends (decoder drained, listeners told).
-            attachment = await hub.finish(upload_id, chunk_count=chunk_count)
+            attachment = await hub.finish(upload_id, chunk_count=chunk_count, voice_gaps=voice_gaps)
             notifier.publish()
         else:
             attachment = await anyio.to_thread.run_sync(_assemble)

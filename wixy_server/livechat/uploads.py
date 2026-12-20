@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from wixy_server.fileops import replace_riding_out_scanners
-from wixy_server.livechat.models import AttachmentKind, AttachmentRow, UploadRow
+from wixy_server.livechat.models import AttachmentKind, AttachmentRow, UploadRow, VoiceGap
 from wixy_server.livechat.store import LiveChatStore
 from wixy_server.storage import ProjectPaths
 
@@ -241,6 +241,7 @@ def init_upload(
     live: bool = False,
     device_id: str | None = None,
     listen: bool = False,
+    voice_gaps: tuple[VoiceGap, ...] = (),
 ) -> InitResult:
     """§5.5's `POST /uploads`. Check order (unspecified by the frozen contract,
     chosen for cheapest-rejection-first): the systemic media-pipeline gate, then
@@ -290,6 +291,7 @@ def init_upload(
         created_at=now,
         live=live,
         device_id=device_id if live else None,
+        voice_gaps=voice_gaps if kind == "voice" else (),
     )
     if listen:
         attachment = store.create_live_upload(row, now=now, max_live=MAX_LIVE_PER_CHAT)
@@ -426,6 +428,7 @@ def assemble(
     chunk_bytes: int,
     now: float,
     chunk_count: int | None = None,
+    voice_gaps: tuple[VoiceGap, ...] | None = None,
 ) -> AttachmentRow:
     """Promotes a fully-chunked upload into an attachment (status `processing`),
     reusing `upload_id` as the attachment id (see module docstring). Idempotent:
@@ -510,13 +513,19 @@ def assemble(
         # exists; the live phase ends here and the normal pipeline takes over. The queue is held
         # off while the live decoder drains (`LIVE_DRAIN_LEASE_*`).
         ended = store.end_live(
-            upload_id, now=now, lease_owner=LIVE_DRAIN_LEASE_OWNER, lease_s=LIVE_DRAIN_LEASE_S
+            upload_id,
+            now=now,
+            lease_owner=LIVE_DRAIN_LEASE_OWNER,
+            lease_s=LIVE_DRAIN_LEASE_S,
+            voice_gaps=voice_gaps,
         )
         if ended is None:
             cleanup_deleted_upload(store=store, paths=paths, upload_id=upload_id)
             raise UnknownUploadError(upload_id)
         return ended
-    attachment = store.create_attachment_from_upload(att_id=upload_id, kind=upload.kind, now=now)
+    attachment = store.create_attachment_from_upload(
+        att_id=upload_id, kind=upload.kind, now=now, voice_gaps=voice_gaps
+    )
     if attachment is None:
         cleanup_deleted_upload(store=store, paths=paths, upload_id=upload_id)
         raise UnknownUploadError(upload_id)

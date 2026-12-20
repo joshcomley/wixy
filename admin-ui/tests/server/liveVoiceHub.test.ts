@@ -201,10 +201,10 @@ describe("live-voice hub: socket and watching (spec 07 §6.2)", () => {
     const socket = connect(h);
     socket.text({ type: "state", attachmentId: A, state: "recording", durationMs: 2000, peaksFrom: 0, peaks: [10, 20] });
     socket.text({ type: "state", attachmentId: A, state: "recording", durationMs: 4000, peaksFrom: 2, peaks: [30, 40] });
-    expect(w.models.at(-1)).toEqual({ state: "recording", durationMs: 4000, peaks: [10, 20, 30, 40] });
+    expect(w.models.at(-1)).toEqual({ state: "recording", durationMs: 4000, peaks: [10, 20, 30, 40], gaps: [] });
     // A bucket that was still growing is replaced from `peaksFrom`.
     socket.text({ type: "state", attachmentId: A, state: "paused", durationMs: 4500, peaksFrom: 3, peaks: [99] });
-    expect(w.models.at(-1)).toEqual({ state: "paused", durationMs: 4500, peaks: [10, 20, 30, 99] });
+    expect(w.models.at(-1)).toEqual({ state: "paused", durationMs: 4500, peaks: [10, 20, 30, 99], gaps: [] });
     socket.text({ type: "state", attachmentId: A, state: "ended", durationMs: 4500, peaksFrom: 4, peaks: [] });
     expect(w.models.at(-1)?.state).toBe("ended");
   });

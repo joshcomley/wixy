@@ -17,6 +17,7 @@
 import { isAudioConfirmEnabled } from "../audioConfirmPreference";
 import { HEARD_THRESHOLD } from "../heardStore";
 import type { Attachment, MediaRenderContext } from "../mediaRender";
+import { normalizeGaps, waveformLabel } from "../voiceGaps";
 import { formatVoiceTime } from "../voiceTime";
 import type { LiveAudioStatus, LiveVoiceHub, LiveVoiceModel } from "./hub";
 import { FRAME_SAMPLES, SAMPLE_RATE, type LiveVoiceErrorCode, type PlayFrom } from "./protocol";
@@ -167,15 +168,27 @@ export function renderLiveVoice(
       waveform.appendChild(bar);
       bars.push(bar);
     }
+    const total = peaks.length;
+    const first = Math.max(0, total - LIVE_WAVEFORM_BARS);
+    // A bar is one second; a second any dropout touches is painted solid red.
+    const gaps = normalizeGaps(model?.gaps ?? current.gaps);
+    const inGap = (index: number): boolean => {
+      const startMs = (first + index) * 1000;
+      const endMs = startMs + 1000;
+      return gaps.some(([gapStart, gapEnd]) => gapStart < endMs && gapEnd > startMs);
+    };
     shown.forEach((peak, index) => {
-      bars[index]?.style.setProperty("--wx-srv-wave-height", String(Math.max(0.08, peak)));
+      const gap = inGap(index);
+      const bar = bars[index];
+      bar?.style.setProperty("--wx-srv-wave-height", String(gap ? 1 : Math.max(0.08, peak)));
+      bar?.classList.toggle("wx-srv-voice-waveform-bar--gap", gap);
     });
     const live = !ended() && !paused();
     bars.forEach((bar, index) => bar.classList.toggle("wx-srv-voice-waveform-bar--edge", live && index === shown.length - 1));
+    const visibleGaps = gaps.filter(([, gapEnd]) => gapEnd > first * 1000);
+    waveform.setAttribute("aria-label", waveformLabel("Live voice note waveform", visibleGaps));
     // The playhead sits on the bar for the second being played, when that bar is on screen.
-    const total = peaks.length;
     const bucket = Math.floor(positionSamples() / SAMPLE_RATE);
-    const first = Math.max(0, total - LIVE_WAVEFORM_BARS);
     const visible = (streaming() || resumeSamples !== null) && bucket >= first && bucket < total;
     playhead.hidden = !visible;
     if (visible) playhead.style.setProperty("--wx-srv-live-playhead", String((bucket - first + 0.5) / LIVE_WAVEFORM_BARS));
@@ -368,9 +381,19 @@ function withoutPatchable(prev: ComparableMessage, next: ComparableMessage): [st
       attachments: message.attachments.map((attachment, index) => {
         const peer = other.attachments[index];
         const bothLive = peer !== undefined && isLiveish(attachment) && isLiveish(peer);
-        const { liveState: _liveState, ...rest } = attachment;
+        // The patchable fields are removed first, then put back in one fixed order, so the
+        // comparison never depends on which keys each side happened to carry.
+        const {
+          liveState: _liveState,
+          status: _status,
+          peaks: _peaks,
+          gaps: _gaps,
+          durationS: _durationS,
+          transcript: _transcript,
+          ...rest
+        } = attachment;
         return bothLive
-          ? { ...rest, status: "live", peaks: null, durationS: null, transcript: null }
+          ? { ...rest, status: "live", peaks: null, gaps: null, durationS: null, transcript: null }
           : { ...attachment, transcript: null };
       }),
     });

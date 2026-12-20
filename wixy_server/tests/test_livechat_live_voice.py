@@ -240,7 +240,7 @@ class TestStore:
         db = tmp_path / "server" / "server.db"
         store = LiveChatStore(db)
         store.pending_upload_bytes()
-        assert _LATEST_SCHEMA_VERSION == 24  # v22+v23 live voice, v24 Cookout mode
+        assert _LATEST_SCHEMA_VERSION == 25  # v22+v23 live voice, v24 Cookout mode, v25 voice gaps
         conn = sqlite3.connect(str(db))
         try:
             assert conn.execute("PRAGMA user_version").fetchone()[0] == _LATEST_SCHEMA_VERSION
@@ -480,6 +480,7 @@ class TestWatching:
                 "durationMs": 0,
                 "peaksFrom": 0,
                 "peaks": [],
+                "gaps": [],
             }
             put_all(env, note.upload_id, note_slices)
             peaks: list[int] = []
@@ -1087,7 +1088,8 @@ class TestClientContract:
         self, env: LiveEnv, note_slices: list[bytes]
     ) -> None:
         base = [
-            "id", "kind", "status", "width", "height", "durationS", "peaks", "urls", "animated",
+            "id", "kind", "status", "width", "height", "durationS", "peaks", "gaps", "urls",
+            "animated",
             "retryable", "transcript",
         ]  # fmt: skip
         note = env.start_note()
