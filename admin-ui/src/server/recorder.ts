@@ -225,8 +225,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   let gapList: VoiceGap[] = [];
   let openGapStartMs: number | null = null;
   let awaitingSoundFromSwap = false;
-  let swappedAt = 0;
-  let swappedCtxTime = 0;
+  let swappedAtMs = 0;
   let reconnecting = false;
   let deadWhilePaused = false;
   let flatSince = 0;
@@ -349,8 +348,10 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       };
       startedRecorder.onerror = (event) => {
         if (recorder !== startedRecorder) return;
+        accumulatedMs = currentElapsed();
+        state = "stopping";
         options.onError?.(event);
-        finish();
+        // A terminal MediaRecorder error still delivers dataavailable before stop.
       };
       startedRecorder.onstop = () => {
         if (recorder === startedRecorder) finish();
@@ -440,7 +441,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     if (deadWhilePaused) {
       deadWhilePaused = false;
       beginCutout();
-    } else if (openGapStartMs !== null && !reconnecting && retryTimer === null) {
+    } else if (openGapStartMs !== null && !awaitingSoundFromSwap && !reconnecting && retryTimer === null) {
       void reconnect();
     }
     notifyMic();
@@ -507,7 +508,6 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       openGapStartMs = null;
     }
     level = 0;
-    if (!cancelled && !detached) notifyMic();
     const currentRecorder = recorder;
     const result = !cancelled && !detached
       ? {
@@ -571,28 +571,33 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
         }
       }
       if (ctx.state !== "running" || cancelled || detached) return null;
-      const node = ctx.createAnalyser();
-      node.fftSize = 1024;
       const dest = ctx.createMediaStreamDestination();
+      destination = dest;
       try {
         dest.channelCount = 1;
       } catch {
         // Mono is a nicety.
       }
-      const src = ctx.createMediaStreamSource(mic);
-      src.connect(node);
-      node.connect(dest);
-      analyser = node;
-      destination = dest;
-      source = src;
-      sampleBuffer = new Float32Array(node.fftSize);
+      connectMicrophone(ctx, mic, dest);
       return dest.stream;
     } catch {
       return null;
     }
   }
 
-  function closeAudio(): void {
+  function connectMicrophone(ctx: AudioContextLike, mic: MediaStream, dest: StreamDestinationLike): void {
+    // Use a fresh analyser for each track so its sample history can confirm only that track.
+    const node = ctx.createAnalyser();
+    analyser = node;
+    node.fftSize = 1024;
+    sampleBuffer = new Float32Array(node.fftSize);
+    const src = ctx.createMediaStreamSource(mic);
+    source = src;
+    src.connect(node);
+    node.connect(dest);
+  }
+
+  function disconnectMicrophone(): void {
     try {
       source?.disconnect();
     } catch {
@@ -603,6 +608,13 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     } catch {
       // Already disconnected.
     }
+    source = null;
+    analyser = null;
+    sampleBuffer = null;
+  }
+
+  function closeAudio(): void {
+    disconnectMicrophone();
     if (destination) {
       try {
         destination.disconnect();
@@ -611,10 +623,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       }
       stopTracks(destination.stream);
     }
-    source = null;
-    analyser = null;
     destination = null;
-    sampleBuffer = null;
     const ctx = audioCtx;
     audioCtx = null;
     if (ctx) void ctx.close().catch(() => undefined);
@@ -808,11 +817,10 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       if (
         openGapStartMs !== null && !reconnecting && activeTrack !== null && !trackIsDead(activeTrack)
         && peak !== null && peak > SOUND_PEAK
-        && (!awaitingSoundFromSwap || audioCtx.currentTime > swappedCtxTime)
       ) {
         closeGap();
       } else if (awaitingSoundFromSwap && openGapStartMs !== null && !reconnecting) {
-        if (t - swappedAt >= newTrackSoundTimeoutMs) {
+        if (currentElapsed() - swappedAtMs >= newTrackSoundTimeoutMs) {
           awaitingSoundFromSwap = false;
           void reconnect();
         }
@@ -864,20 +872,6 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     beginCutout();
   }
 
-  function installStream(next: MediaStream): void {
-    stream = next;
-    watchTrack(next);
-    try {
-      if (audioCtx && analyser) {
-        const src = audioCtx.createMediaStreamSource(next);
-        src.connect(analyser);
-        source = src;
-      }
-    } catch (error) {
-      options.onError?.(error);
-    }
-  }
-
   /**
    * Replace the microphone behind the bridge. The old track is stopped BEFORE the new one is
    * requested (a phone gives one microphone to one holder). A refresh that finds a live track is
@@ -888,23 +882,20 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   async function reconnect(): Promise<void> {
     const currentRecorder = recorder;
     const ctx = audioCtx;
-    if (reconnecting || currentRecorder === null || ctx === null || analyser === null) return;
+    const dest = destination;
+    if (reconnecting || currentRecorder === null || ctx === null || dest === null) return;
     if (state === "paused") {
       deadWhilePaused = true;
       return;
     }
     if (state !== "recording") return;
     reconnecting = true;
+    awaitingSoundFromSwap = false;
     if (retryTimer !== null) clearTimeoutFn(retryTimer);
     retryTimer = null;
     const startedAtMs = currentElapsed();
     try {
-      try {
-        source?.disconnect();
-      } catch {
-        // Already disconnected.
-      }
-      source = null;
+      disconnectMicrophone();
       trackCleanup?.();
       trackCleanup = null;
       activeTrack = null;
@@ -920,20 +911,29 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
         stopTracks(next);
         return;
       }
-      if (next === null || trackIsDead(firstTrack(next))) {
+      const track = firstTrack(next);
+      if (next === null || track === null || trackIsDead(track)) {
         stopTracks(next);
         openGap(startedAtMs);
         scheduleRetry();
         return;
       }
       if (ctx.state !== "running") void ctx.resume().catch(() => undefined);
-      installStream(next);
-      const t = now();
-      flatSince = t;
+      try {
+        connectMicrophone(ctx, next, dest);
+      } catch {
+        disconnectMicrophone();
+        stopTracks(next);
+        openGap(startedAtMs);
+        scheduleRetry();
+        return;
+      }
+      stream = next;
+      watchTrack(next);
+      flatSince = now();
       if (openGapStartMs !== null) {
         awaitingSoundFromSwap = true;
-        swappedAt = t;
-        swappedCtxTime = ctx.currentTime;
+        swappedAtMs = currentElapsed();
         notifyMic();
       }
     } finally {

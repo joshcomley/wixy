@@ -3386,23 +3386,27 @@ fake continuity.
   a refusal or a dead track opens the gap (dated from when the refresh began) and starts the retry loop
   (`reconnectRetryMs` 1.5 s).
 - **Old track is stopped BEFORE `getUserMedia`** (one microphone, one holder). **A swap is not a
-  reconnect until the new track delivers sound**: the gap closes (`[start, max(start+1, now)]`) only when
-  the analyser hears `peak > 1e-5`; a swapped-in track silent for 4 s is replaced again. No auto-pause: only
-  the user's own Pause pauses the recorder (and freezes these clocks). The wake lock is re-requested on
+  reconnect until the new track delivers sound**: the analyser is replaced with the track, and the gap
+  closes (`[start, max(start+1, now)]`) only when it hears `peak > 1e-5`. A swapped-in track silent for 4 s
+  of recording time is replaced again. The user's own Pause pauses the recorder and freezes the sound
+  timeout. A terminal recorder error preserves the final audio slice delivered before `stop`.
+  The wake lock is re-requested on
   `visibilitychange -> visible` when the browser released it.
 - **Wire.** `gaps` ride `POST /uploads`, `PUT .../chunks/{i}?gaps=`, and `POST .../complete`
   (body cap 16 KiB). They are integer ms, sanitised by `models.sanitize_voice_gaps` (never raises, never
   a 422; sorted, merged, at most 64). `uploads.voice_gaps` follows the recording, so an interrupted
-  "Unsent voice note" keeps them; `attachments.voice_gaps` is written ONLY at promotion
+  "Unsent voice note" keeps them. An explicit empty list at completion clears any provisional ranges.
+  `attachments.voice_gaps` is written ONLY at promotion
   (`create_attachment_from_upload`, `end_live`) and survives `finish_attachment`. `attachment_json` clamps
   them to `duration_s * 1000` and emits `"gaps"` beside `"peaks"`. While live, the hub holds them in memory
   (`LiveNote.gaps`, `LiveVoiceHub.set_gaps`) and pushes them in `state.gaps` on the socket.
 - **Timeline.** `process_voice` and the live decoder use `-af aresample=async=1:first_pts=0` to fill
   timestamp holes with silence. Playback, duration, peaks and dropout ranges then share the same timeline
   while the note is live and after it finishes.
-- **UI.** The composer shows a persistent `.wx-srv-mic-gap-banner` (cut out / reconnecting / reconnected
-  summary; cleared on a new recording, cancel, or when the note is sent or discarded) and a small input
-  level meter. A finished note draws one opaque red `.wx-srv-voice-gap-block` per gap over the waveform (at
+- **UI.** The composer shows a persistent `.wx-srv-mic-gap-banner` and a small input level meter. The
+  banner reports recovery during recording and summarizes lost audio after stop. It clears on a new
+  recording, cancel, or when the note is sent or discarded. A finished note draws one opaque red
+  `.wx-srv-voice-gap-block` per gap over the waveform (at
   least one bar wide) and names the gaps in the `role="img"` waveform's `aria-label`; the live bubble paints
   each second a gap touches as a solid red bar (`.wx-srv-voice-waveform-bar--gap`). `differOnlyInLiveOrTranscript`
   strips `gaps` with the other patchable fields, so `end_live` writing them never tears down a playing live bubble.
