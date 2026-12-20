@@ -86,6 +86,7 @@ export interface GainNodeLike extends AudioNodeLike {
 export interface OscillatorNodeLike extends AudioNodeLike {
   readonly frequency: AudioParamLike;
   type?: string;
+  onended?: (() => void) | null;
   start(when?: number): void;
   stop(when?: number): void;
 }
@@ -249,6 +250,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   let source: AudioNodeLike | null = null;
   let keepAliveOsc: OscillatorNodeLike | null = null;
   let keepAliveGain: GainNodeLike | null = null;
+  let disconnectHiddenBeep: (() => void) | null = null;
   let sampleBuffer: Float32Array | null = null;
   let level = 0;
   let gapList: VoiceGap[] = [];
@@ -691,10 +693,27 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     if (!ctx || !speaker || speaker === destination || typeof ctx.createOscillator !== "function" || typeof ctx.createGain !== "function") {
       return;
     }
+    disconnectHiddenBeep?.();
     try {
       if (ctx.state !== "running") void ctx.resume().catch(() => undefined);
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
+      // The context's audio clock can stop while hidden. Disconnect when the audio finishes.
+      disconnectHiddenBeep = () => {
+        osc.onended = null;
+        disconnectHiddenBeep = null;
+        try {
+          osc.disconnect();
+        } catch {
+          // Already disconnected.
+        }
+        try {
+          gain.disconnect();
+        } catch {
+          // Already disconnected.
+        }
+      };
+      osc.onended = disconnectHiddenBeep;
       const t0 = Math.max(0, ctx.currentTime);
       osc.type = "sine";
       osc.frequency.value = 660;
@@ -707,19 +726,8 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       gain.connect(speaker);
       osc.start(t0);
       osc.stop(t0 + 0.21);
-      setTimeoutFn(() => {
-        try {
-          osc.disconnect();
-        } catch {
-          // Done.
-        }
-        try {
-          gain.disconnect();
-        } catch {
-          // Done.
-        }
-      }, 300);
     } catch {
+      disconnectHiddenBeep?.();
       // Best-effort alert; recording state is unaffected.
     }
   }
@@ -753,6 +761,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   }
 
   function closeAudio(): void {
+    disconnectHiddenBeep?.();
     stopKeepAlive();
     disconnectMicrophone();
     if (destination) {
@@ -1134,11 +1143,17 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     const doc = getDoc();
     if (!doc) return;
     const onVisible = (): void => {
+      const backgroundFlatline = hiddenFlatline;
       hiddenFlatline = null;
       if ((state === "recording" || state === "paused") && doc.visibilityState === "visible") {
         if (wakeSentinel === null || wakeSentinel.released === true) holdScreenAwake();
         if (audioCtx && audioCtx.state !== "running") void audioCtx.resume().catch(() => undefined);
         if (state === "recording") {
+          // A throttled monitor may not have polled again before the page returned to foreground.
+          if (backgroundFlatline !== null && openGapStartMs === null && !reconnecting
+            && now() - backgroundFlatline.startedAt >= hiddenFlatlineMs && sample()?.peak === 0) {
+            openGap(backgroundFlatline.elapsedMs);
+          }
           if (deferredReconnect || (openGapStartMs !== null && !reconnecting && retryTimer === null)) {
             deferredReconnect = false;
             if (activeTrack === null || activeTrack.readyState === "ended") {

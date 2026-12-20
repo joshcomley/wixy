@@ -18,7 +18,7 @@ const ESCAPABLE = "\\`*_~[]()#+-.!|>";
 const BARE_URL_RE = /https?:\/\/[^\s<>"']+/iy;
 const HTTP_URL_RE = /^https?:\/\/[^\s<>"'\u0000-\u001f]+$/i;
 const WINDOWS_PATH_PREFIX_RE = /(?:[a-z]:\\|\\\\[^\\\s<>:"'/|?*]+\\)/iy;
-const WINDOWS_PATH_TAIL_RE = /[^\s<>:"'/|?*`]*/y;
+const WINDOWS_PATH_TAIL_RE = /[^\s<>:"/|?*`]*/y;
 const ALNUM_RE = /[\p{L}\p{N}]/u;
 
 const FENCE_RE = /^ {0,3}(`{3,}(?!`)|~{3,}(?!~))(?=[^`]*$)[ \t]*([^\s`]*)/;
@@ -241,20 +241,23 @@ function readWindowsPath(s: string, start: number): string | undefined {
 /** Splits a bare-URL match into the link and the sentence punctuation that trails it. */
 function peelUrl(raw: string): { url: string; trailing: string } {
   let end = raw.length;
-  let extraClosers: number | null = null;
+  let imbalance: { parens: number; brackets: number } | null = null;
   while (end > 0) {
     const last = raw.charAt(end - 1);
-    if (last === ")") {
-      if (extraClosers === null) {
-        extraClosers = 0;
+    if (last === ")" || last === "]") {
+      if (imbalance === null) {
+        imbalance = { parens: 0, brackets: 0 };
         for (const ch of raw) {
-          if (ch === ")") extraClosers += 1;
-          else if (ch === "(") extraClosers -= 1;
+          if (ch === ")") imbalance.parens += 1;
+          else if (ch === "(") imbalance.parens -= 1;
+          else if (ch === "]") imbalance.brackets += 1;
+          else if (ch === "[") imbalance.brackets -= 1;
         }
       }
-      if (extraClosers <= 0) break;
-      extraClosers -= 1;
-    } else if (!".,!?;:'\"]*".includes(last)) {
+      const kind = last === ")" ? "parens" : "brackets";
+      if (imbalance[kind] <= 0) break;
+      imbalance[kind] -= 1;
+    } else if (!".,!?;:'\"*".includes(last)) {
       break;
     }
     end -= 1;
@@ -592,6 +595,11 @@ function renderItem(itemLines: string[], quoteDepth: number, listDepth: number, 
   const doc = ctx.doc;
   const li = doc.createElement("li");
   li.className = "wx-srv-md-li";
+  const firstLine = itemLines[0] ?? "";
+  if (interruptsParagraph(firstLine) || listMatch(firstLine) !== null || isTableStart(itemLines, 0)) {
+    parseBlocks(li, itemLines, quoteDepth, listDepth + 1, ctx);
+    return li;
+  }
   let headEnd = 1;
   while (headEnd < itemLines.length) {
     const line = itemLines[headEnd] ?? "";
