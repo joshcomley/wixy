@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+import { renderServerMarkdownInto } from "../src/server/markdown";
+import { findMarkRanges } from "../src/server/searchMarks";
+
+function render(src: string): HTMLElement {
+  const el = document.createElement("div");
+  renderServerMarkdownInto(el, src, document);
+  return el;
+}
+
+describe("server markdown", () => {
+  it("keeps plain text and line breaks literal", () => {
+    const el = render("first\nsecond");
+    expect(el.textContent).toBe("first\nsecond");
+    expect(el.children).toHaveLength(1);
+    expect(render("a\r\nb").textContent).toBe("a\nb");
+  });
+
+  it("linkifies bare URLs with the sentence punctuation peeled", () => {
+    const el = render("see https://example.com/x_y_z. ok (https://a.com/Foo_(bar))");
+    const links = el.querySelectorAll("a");
+    expect(links).toHaveLength(2);
+    expect(links[0]?.getAttribute("href")).toBe("https://example.com/x_y_z");
+    expect(links[1]?.getAttribute("href")).toBe("https://a.com/Foo_(bar)");
+    expect(el.querySelector("em")).toBeNull();
+    expect(links[0]?.rel).toBe("noopener noreferrer");
+  });
+
+  it("only draws http(s) links", () => {
+    for (const bad of ["javascript:alert(1)", "data:text/html,x", "vbscript:x", "/rel"]) {
+      const el = render(`[x](${bad})`);
+      expect(el.querySelector("a")).toBeNull();
+      expect(el.textContent).toBe(`[x](${bad})`);
+    }
+    const ok = render('[x](https://e.com/Foo_(bar) "t")');
+    expect(ok.querySelector("a")?.getAttribute("href")).toBe("https://e.com/Foo_(bar)");
+    expect(ok.querySelector("a")?.title).toBe("t");
+  });
+
+  it("never produces markup from hostile text", () => {
+    const el = render("<img src=x onerror=alert(1)> <script>x</script> **<b>hi</b>**");
+    expect(el.querySelector("img,script,b")).toBeNull();
+    expect(el.querySelector("strong")?.textContent).toBe("<b>hi</b>");
+    expect(el.querySelectorAll("[style]")).toHaveLength(0);
+  });
+
+  it("emphasis, code and strikethrough", () => {
+    const el = render("**b** *i* ***bi*** ~~s~~ `c` ``a ` b``");
+    expect(el.querySelectorAll("strong")).toHaveLength(2);
+    expect(el.querySelectorAll("em")).toHaveLength(2);
+    expect(el.querySelector("del")?.textContent).toBe("s");
+    const codes = el.querySelectorAll("code");
+    expect(codes[0]?.textContent).toBe("c");
+    expect(codes[1]?.textContent).toBe("a ` b");
+  });
+
+  it("leaves snake_case, env names and Windows paths alone", () => {
+    for (const s of ["snake_case_words", "CMD_SESSION_ID and X_Y_Z", "C:\\Users\\josh", "2 * 3 * 4"]) {
+      const el = render(s);
+      expect(el.textContent).toBe(s);
+      expect(el.querySelector("em,strong")).toBeNull();
+    }
+    expect(render("\\*lit\\*").textContent).toBe("*lit*");
+  });
+
+  it("headings, rules, quotes", () => {
+    const el = render("# One\n###### Six\n#nope\n---\n> q\n> > deep");
+    expect(el.querySelector("h4.wx-srv-md-h1")?.textContent).toBe("One");
+    expect(el.querySelector("h6.wx-srv-md-h6")).not.toBeNull();
+    expect(el.querySelector("hr")).not.toBeNull();
+    expect(el.querySelectorAll("blockquote")).toHaveLength(2);
+    expect(el.textContent).toContain("#nope");
+  });
+
+  it("fences, including longer fences with inner fences", () => {
+    const el = render("````js\n```\ninner\n```\n````\nafter");
+    const code = el.querySelector("pre code");
+    expect(code?.textContent).toBe("```\ninner\n```");
+    expect((code as HTMLElement).dataset["lang"]).toBe("js");
+    expect(el.querySelector("p")?.textContent).toBe("after");
+    expect(render("~~~\n**x**\n~~~").querySelector("strong")).toBeNull();
+    expect(render("```\nunclosed **x**").querySelector("pre")?.textContent).toBe("unclosed **x**");
+  });
+
+  it("tables", () => {
+    const el = render("| a | b |\n|:--|--:|\n| `x\\|y` | 1\\|2 |\n| z | 2 |");
+    expect(el.querySelector("div.wx-srv-md-table-wrap table")).not.toBeNull();
+    expect(el.querySelectorAll("th")).toHaveLength(2);
+    expect(el.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(el.querySelector("th.wx-srv-md-align-left")).not.toBeNull();
+    expect(el.querySelectorAll("td.wx-srv-md-align-right")).toHaveLength(2);
+    expect(el.querySelector("td code")?.textContent).toBe("x|y");
+  });
+
+  it("lists, nesting, ordered start and task items", () => {
+    const el = render("- a\n  - b\n- [x] done\n- [ ] todo\n\n3. three\n4. four");
+    expect(el.querySelectorAll("ul")).toHaveLength(2);
+    const boxes = el.querySelectorAll<HTMLInputElement>("input.wx-srv-md-task-check");
+    expect(boxes).toHaveLength(2);
+    expect(boxes[0]?.checked).toBe(true);
+    expect(boxes[0]?.disabled).toBe(true);
+    expect(boxes[1]?.checked).toBe(false);
+    expect((el.querySelector("ol") as HTMLOListElement).start).toBe(3);
+    expect(el.querySelectorAll("ol li")).toHaveLength(2);
+  });
+
+  it("paragraph break parity and no stray text between blocks", () => {
+    const el = render("para one\n\npara two https://example.com/x");
+    expect(el.childNodes).toHaveLength(2);
+    expect(el.querySelectorAll("a")).toHaveLength(1);
+  });
+
+  it("is searchable", () => {
+    const el = render("hello **world** foo");
+    el.className = "wx-srv-bubble-text";
+    const host = document.createElement("div");
+    host.appendChild(el);
+    expect(findMarkRanges(host, ["world"])).toHaveLength(1);
+  });
+
+  it("stays linear on unclosed delimiters", () => {
+    for (const unit of ["**a ", "*a ", "[a](", "`a ", "_a ", "~~a ", "[[a]", "> "]) {
+      const t0 = performance.now();
+      render(unit.repeat(Math.ceil(5000 / unit.length)));
+      expect(performance.now() - t0).toBeLessThan(1500);
+    }
+  });
+});
