@@ -592,9 +592,11 @@ async def test_subsecond_timestamp_hole_is_filled_on_both_timelines(tmp_path: Pa
         decoder._argv("matroska"), input=src.read_bytes(), check=True, capture_output=True
     ).stdout
     second = live_voice.RATE * 2
-    # The timestamp jumps shortly after 1 s. Audio must resume after the inserted silence.
-    assert not any(pcm[second * 104 // 100 : second * 106 // 100])
-    assert any(pcm[second * 112 // 100 : second * 114 // 100])
+    # The 80 ms timestamp hole sits shortly after 1 s (~1.034-1.114 s across libopus builds);
+    # the middle of the hole must be exact silence and audio must resume afterward.
+    assert 2.06 <= len(pcm) / second <= 2.12
+    assert not any(pcm[second * 106 // 100 : second * 109 // 100])
+    assert any(pcm[second * 115 // 100 : second * 120 // 100])
 
 
 @pytest.mark.anyio
