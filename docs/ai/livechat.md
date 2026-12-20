@@ -3394,6 +3394,15 @@ fake continuity.
   replacement. A terminal recorder error preserves the final audio slice delivered before `stop`.
   The wake lock is re-requested on
   `visibilitychange -> visible` when the browser released it.
+- **Background app switching (`document.visibilityState === "hidden"`).** While recording through the
+  bridge, a sub-audible (`1e-6` gain, 20 Hz) keep-alive oscillator drives `ctx.destination` (never the
+  recorded `MediaStreamDestination`), muted while paused and torn down on stop, so mobile Chromium keeps
+  the `AudioContext` and tab timers running when the user switches to another app. While hidden, the
+  recorder never stops the foreground microphone track or calls `getUserMedia` (which mobile browsers
+  refuse in the background, forfeiting the foreground lease); if Android zeroes out the signal for 2 s
+  (`hiddenFlatlineMs`) or the track ends/mutes while hidden, the recorder opens a backdated gap, plays a
+  single gentle two-tone warning pip (`660 Hz -> 440 Hz`), and preserves the track so returning to Chrome
+  either auto-recovers on sound or runs the deferred foreground `getUserMedia` swap.
 - **Wire.** `gaps` ride `POST /uploads`, `PUT .../chunks/{i}?gaps=`, and `POST .../complete`
   (body cap 16 KiB). They are integer ms, sanitised by `models.sanitize_voice_gaps` (never raises, never
   a 422; sorted, merged, at most 64). The recorder keeps its 64 most recent distinct gaps.

@@ -16,6 +16,10 @@ export const VOICE_MIME_PREFERENCES = [
 
 /** Raw samples above this peak are "sound": the microphone is really delivering audio. */
 const SOUND_PEAK = 1e-5;
+/** Sub-audible speaker keep-alive gain (-120 dBFS) so Chromium keeps the audio graph awake when hidden. */
+const KEEP_ALIVE_GAIN = 1e-6;
+/** Gentle two-tone downward pip gain when Android silences the microphone while hidden. */
+const HIDDEN_BEEP_GAIN = 0.08;
 /** A context prevented from starting can leave `resume()` pending until another gesture. */
 const CONTEXT_START_TIMEOUT_MS = 1_000;
 /** The server keeps at most this many gap ranges; the recorder never reports more. */
@@ -72,14 +76,30 @@ export interface StreamDestinationLike extends AudioNodeLike {
   readonly stream: MediaStream;
   channelCount?: number;
 }
+export interface AudioParamLike {
+  value: number;
+  setValueAtTime?(value: number, startTime: number): void;
+}
+export interface GainNodeLike extends AudioNodeLike {
+  readonly gain: AudioParamLike;
+}
+export interface OscillatorNodeLike extends AudioNodeLike {
+  readonly frequency: AudioParamLike;
+  type?: string;
+  start(when?: number): void;
+  stop(when?: number): void;
+}
 export interface AudioContextLike {
   readonly state: string;
   readonly currentTime: number;
+  readonly destination?: unknown;
   resume(): Promise<void>;
   close(): Promise<void>;
   createAnalyser(): AnalyserNodeLike;
   createMediaStreamSource(stream: MediaStream): AudioNodeLike;
   createMediaStreamDestination(): StreamDestinationLike;
+  createGain?(): GainNodeLike;
+  createOscillator?(): OscillatorNodeLike;
 }
 
 export interface VoiceRecording {
@@ -114,6 +134,12 @@ export interface VoiceRecorderOptions {
   /** Exact-zero raw samples for this long trigger a silent microphone refresh (default 7 s). The
    * refresh only becomes a gap if re-acquiring the microphone fails. */
   readonly flatlineRefreshMs?: number;
+  /** Exact-zero raw samples while the page is hidden (`document.visibilityState === "hidden"`)
+   * open a dropout gap and play a gentle audible warning after this long (default 2 s) without
+   * dropping the foreground microphone lease. */
+  readonly hiddenFlatlineMs?: number;
+  /** Fired once per dropout that begins while the page is hidden (alongside the gentle two-tone beep). */
+  readonly onBackgroundCutoutAlert?: () => void;
   /** After a `mute` the same track may still come back; wait this long before replacing it (1.2 s). */
   readonly muteGraceMs?: number;
   /** Delay between attempts to re-acquire a lost microphone (1.5 s). */
@@ -190,6 +216,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   const clearTimeoutFn = options.clearTimeout ?? globalThis.clearTimeout;
   const monitorIntervalMs = options.monitorIntervalMs ?? 250;
   const flatlineRefreshMs = options.flatlineRefreshMs ?? 7_000;
+  const hiddenFlatlineMs = options.hiddenFlatlineMs ?? 2_000;
   const muteGraceMs = options.muteGraceMs ?? 1_200;
   const reconnectRetryMs = options.reconnectRetryMs ?? 1_500;
   const newTrackSoundTimeoutMs = options.newTrackSoundTimeoutMs ?? 4_000;
@@ -220,15 +247,20 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   let analyser: AnalyserNodeLike | null = null;
   let destination: StreamDestinationLike | null = null;
   let source: AudioNodeLike | null = null;
+  let keepAliveOsc: OscillatorNodeLike | null = null;
+  let keepAliveGain: GainNodeLike | null = null;
   let sampleBuffer: Float32Array | null = null;
   let level = 0;
   let gapList: VoiceGap[] = [];
   let openGapStartMs: number | null = null;
+  let beepedForCurrentGap = false;
+  let deferredReconnect = false;
   let awaitingSoundFromSwap = false;
   let swappedAtMs = 0;
   let reconnecting = false;
   let deadWhilePaused = false;
   let flatSince = 0;
+  let flatSinceElapsedMs = 0;
   let lastSliceAt = 0;
   let currentSliceMs = VOICE_SLICE_MS;
   let sliceRequestedAt: number | null = null;
@@ -278,6 +310,8 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     accumulatedMs = 0;
     gapList = [];
     openGapStartMs = null;
+    beepedForCurrentGap = false;
+    deferredReconnect = false;
     awaitingSoundFromSwap = false;
     deadWhilePaused = false;
     level = 0;
@@ -406,6 +440,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     if (maxDurationId !== null) clearTimeoutFn(maxDurationId);
     timerId = null;
     maxDurationId = null;
+    if (keepAliveGain) keepAliveGain.gain.value = 0;
     try {
       if (options.flushOnPause?.() === true) recorder?.requestData?.();
       recorder?.pause?.();
@@ -426,6 +461,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       stop();
       return;
     }
+    if (keepAliveGain) keepAliveGain.gain.value = KEEP_ALIVE_GAIN;
     timerId = setIntervalFn(() => {
       elapsed = Math.min(accumulatedMs + Math.max(0, now() - segmentStartedAt), VOICE_MAX_DURATION_MS);
       options.onTimer?.(elapsed);
@@ -538,6 +574,8 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     clearMicTimers();
     awaitingSoundFromSwap = false;
     openGapStartMs = null;
+    beepedForCurrentGap = false;
+    deferredReconnect = false;
     reconnecting = false;
     trackCleanup?.();
     trackCleanup = null;
@@ -585,9 +623,104 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
         // Mono is a nicety.
       }
       connectMicrophone(ctx, mic, dest);
+      startKeepAlive(ctx, dest);
       return dest.stream;
     } catch {
       return null;
+    }
+  }
+
+  /** Sub-audible output branch to `ctx.destination` (never `MediaStreamDestination`) so mobile
+   * Chromium keeps the `AudioContext` and tab timers active when switching to another app. */
+  function startKeepAlive(ctx: AudioContextLike, dest: StreamDestinationLike): void {
+    const speaker = ctx.destination;
+    if (!speaker || speaker === dest || typeof ctx.createOscillator !== "function" || typeof ctx.createGain !== "function") {
+      return;
+    }
+    try {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = 20;
+      gain.gain.value = KEEP_ALIVE_GAIN;
+      osc.connect(gain);
+      gain.connect(speaker);
+      osc.start();
+      keepAliveOsc = osc;
+      keepAliveGain = gain;
+    } catch {
+      stopKeepAlive();
+    }
+  }
+
+  function stopKeepAlive(): void {
+    if (keepAliveOsc) {
+      try {
+        keepAliveOsc.stop();
+      } catch {
+        // Already stopped.
+      }
+      try {
+        keepAliveOsc.disconnect();
+      } catch {
+        // Already disconnected.
+      }
+    }
+    if (keepAliveGain) {
+      try {
+        keepAliveGain.disconnect();
+      } catch {
+        // Already disconnected.
+      }
+    }
+    keepAliveOsc = null;
+    keepAliveGain = null;
+  }
+
+  /** Gentle two-tone downward pip (660 Hz -> 440 Hz) played once when a microphone cutout begins
+   * while the page is hidden, so the user hears immediately while reading another app. */
+  function playHiddenCutoutBeep(): void {
+    if (beepedForCurrentGap) return;
+    beepedForCurrentGap = true;
+    try {
+      options.onBackgroundCutoutAlert?.();
+    } catch (error) {
+      options.onError?.(error);
+    }
+    const ctx = audioCtx;
+    const speaker = ctx?.destination;
+    if (!ctx || !speaker || speaker === destination || typeof ctx.createOscillator !== "function" || typeof ctx.createGain !== "function") {
+      return;
+    }
+    try {
+      if (ctx.state !== "running") void ctx.resume().catch(() => undefined);
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t0 = Math.max(0, ctx.currentTime);
+      osc.type = "sine";
+      osc.frequency.value = 660;
+      osc.frequency.setValueAtTime?.(660, t0);
+      osc.frequency.setValueAtTime?.(440, t0 + 0.09);
+      gain.gain.value = HIDDEN_BEEP_GAIN;
+      gain.gain.setValueAtTime?.(HIDDEN_BEEP_GAIN, t0);
+      gain.gain.setValueAtTime?.(0, t0 + 0.2);
+      osc.connect(gain);
+      gain.connect(speaker);
+      osc.start(t0);
+      osc.stop(t0 + 0.21);
+      setTimeoutFn(() => {
+        try {
+          osc.disconnect();
+        } catch {
+          // Done.
+        }
+        try {
+          gain.disconnect();
+        } catch {
+          // Done.
+        }
+      }, 300);
+    } catch {
+      // Best-effort alert; recording state is unaffected.
     }
   }
 
@@ -620,6 +753,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   }
 
   function closeAudio(): void {
+    stopKeepAlive();
     disconnectMicrophone();
     if (destination) {
       try {
@@ -638,6 +772,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   function resetClocks(): void {
     const t = now();
     flatSince = t;
+    flatSinceElapsedMs = currentElapsed();
     lastSliceAt = t;
     sliceRequestedAt = null;
     ctxChangedAt = t;
@@ -684,22 +819,35 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     }
   }
 
+  function getDoc(): Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener"> | undefined {
+    return options.document ?? (typeof document !== "undefined" ? document : undefined);
+  }
+
+  function isHidden(): boolean {
+    return getDoc()?.visibilityState === "hidden";
+  }
+
   function openGap(atMs: number): void {
     if (openGapStartMs !== null) return;
     openGapStartMs = Math.max(0, atMs);
     notifyMic();
+    if (isHidden()) playHiddenCutoutBeep();
   }
 
   /** The microphone is back and delivering sound: the gap ends now. */
   function closeGap(): void {
     if (openGapStartMs === null) return;
     const startMs = Math.round(openGapStartMs);
-    pushGap(startMs, Math.max(startMs + 1, Math.round(currentElapsed())));
+    const nowElapsed = currentElapsed();
+    pushGap(startMs, Math.max(startMs + 1, Math.round(nowElapsed)));
     openGapStartMs = null;
+    beepedForCurrentGap = false;
+    deferredReconnect = false;
     awaitingSoundFromSwap = false;
     if (muteTimer !== null) clearTimeoutFn(muteTimer);
     muteTimer = null;
     flatSince = now();
+    flatSinceElapsedMs = nowElapsed;
     notifyMic();
   }
 
@@ -812,7 +960,10 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     const t = now();
     const measured = sample();
     const peak = measured?.peak ?? null;
-    if (peak !== 0) flatSince = t;
+    if (peak !== 0) {
+      flatSince = t;
+      flatSinceElapsedMs = currentElapsed();
+    }
 
     // The track itself ended or went mute (a platform that fires no event, or a missed one).
     const track = activeTrack;
@@ -869,10 +1020,21 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
         return;
       }
     }
-    // Seven seconds of exact digital zero: refresh the microphone quietly. This is only a gap if
-    // the microphone cannot be re-acquired.
+    // While hidden (e.g. reading messages in another app), Android may zero out the microphone
+    // stream without firing `mute` or `ended`. Never drop the foreground microphone lease in the
+    // background (Android refuses background `getUserMedia`); instead open the gap backdated to
+    // when silence began and alert the user once so the preserved track can auto-recover on return.
+    if (isHidden()) {
+      if (peak === 0 && t - flatSince >= hiddenFlatlineMs) {
+        openGap(flatSinceElapsedMs);
+      }
+      return;
+    }
+    // Seven seconds of exact digital zero in the foreground: refresh the microphone quietly. This
+    // is only a gap if the microphone cannot be re-acquired.
     if (peak === 0 && t - flatSince >= flatlineRefreshMs) {
       flatSince = t;
+      flatSinceElapsedMs = currentElapsed();
       void reconnect();
     }
   }
@@ -901,6 +1063,13 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       return;
     }
     if (state !== "recording") return;
+    // Mobile browsers forbid starting a new `getUserMedia` capture while hidden, and stopping the
+    // existing track would forfeit the foreground microphone lease. Keep the track until visible.
+    if (isHidden()) {
+      deferredReconnect = true;
+      return;
+    }
+    deferredReconnect = false;
     reconnecting = true;
     awaitingSoundFromSwap = false;
     if (retryTimer !== null) clearTimeoutFn(retryTimer);
@@ -943,6 +1112,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       stream = next;
       watchTrack(next);
       flatSince = now();
+      flatSinceElapsedMs = currentElapsed();
       if (openGapStartMs !== null) {
         awaitingSoundFromSwap = true;
         swappedAtMs = currentElapsed();
@@ -963,11 +1133,27 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   }
 
   function listenForVisibility(): void {
-    const doc = options.document ?? (typeof document !== "undefined" ? document : undefined);
+    const doc = getDoc();
     if (!doc) return;
     const onVisible = (): void => {
       if ((state === "recording" || state === "paused") && doc.visibilityState === "visible") {
         if (wakeSentinel === null || wakeSentinel.released === true) holdScreenAwake();
+        if (audioCtx && audioCtx.state !== "running") void audioCtx.resume().catch(() => undefined);
+        if (state === "recording") {
+          if (deferredReconnect || (openGapStartMs !== null && !reconnecting && retryTimer === null)) {
+            deferredReconnect = false;
+            if (activeTrack === null || activeTrack.readyState === "ended") {
+              void reconnect();
+            } else {
+              // Give a preserved track that Android muted while hidden a brief grace to unmute now
+              // that Chrome is back in front, replacing it only if it stays silent.
+              waitForTrackSound();
+            }
+          }
+        } else if (deferredReconnect && (activeTrack === null || trackIsDead(activeTrack))) {
+          deferredReconnect = false;
+          deadWhilePaused = true;
+        }
       }
     };
     doc.addEventListener("visibilitychange", onVisible);
