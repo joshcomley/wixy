@@ -338,14 +338,22 @@ function renderVoice(
   confirmCancel.textContent = "Cancel";
   confirmBox.append(confirmText, confirmPlay, confirmCancel);
 
-  const startPlayback = () => {
+  const nearEnd = (total: number, position: number) =>
+    total > 0 && position >= total - (total > 1 ? 0.25 : 0.05);
+
+  const startPlayback = (fromUser = false) => {
+    const total = knownDuration();
+    if (audio.ended || (fromUser ? nearEnd(total, audio.currentTime) : total > 0 && audio.currentTime >= total)) {
+      audio.currentTime = 0;
+      syncSeekBar();
+    }
     const playResult = audio.play();
     void playResult?.catch(() => stopped());
   };
 
   confirmPlay.addEventListener("click", () => {
     confirmBox.hidden = true;
-    startPlayback();
+    startPlayback(true);
   });
 
   confirmCancel.addEventListener("click", () => {
@@ -360,7 +368,7 @@ function renderVoice(
         confirmPlay.focus();
       } else {
         confirmBox.hidden = true;
-        startPlayback();
+        startPlayback(true);
       }
     } else {
       confirmBox.hidden = true;
@@ -409,6 +417,14 @@ function renderVoice(
   if (handover !== null && attachment.urls.play) {
     const apply = () => {
       const total = knownDuration();
+      const finishedWhileLive = handover.playing
+        ? total > 0 && handover.positionS >= total - 0.05
+        : nearEnd(total, handover.positionS);
+      if (finishedWhileLive) {
+        audio.currentTime = 0;
+        syncSeekBar();
+        return;
+      }
       audio.currentTime = total > 0 ? Math.min(handover.positionS, total) : handover.positionS;
       syncSeekBar();
       if (handover.playing) startPlayback();
