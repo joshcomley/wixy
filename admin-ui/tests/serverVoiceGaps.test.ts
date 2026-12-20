@@ -3,6 +3,7 @@ import { createLiveVoiceUploader, type LiveFetch } from "../src/server/liveUploa
 import {
   differOnlyInLiveOrTranscript,
   LIVE_WAVEFORM_BARS,
+  patchLiveVoiceBlocks,
 } from "../src/server/liveVoice/bubble";
 import type { LiveAudioStatus, LiveHandover, LiveVoiceHub, LiveVoiceModel, LiveWatcher } from "../src/server/liveVoice/hub";
 import { parseServerMessage } from "../src/server/liveVoice/protocol";
@@ -40,6 +41,7 @@ describe("finished voice-note waveform", () => {
     expect(blocks).toHaveLength(2);
     expect(parseFloat(blocks[0]!.style.width)).toBeCloseTo(100 / 64, 3);
     const last = blocks[1]!;
+    expect(parseFloat(last.style.width)).toBeCloseTo(100 / 64, 3);
     expect(parseFloat(last.style.left) + parseFloat(last.style.width)).toBeLessThanOrEqual(100.0001);
   });
 
@@ -109,6 +111,32 @@ function liveBubble(model: LiveVoiceModel) {
 }
 
 describe("live voice-note waveform", () => {
+  it("uses final attachment gaps when processing begins before the socket catches up", () => {
+    const { container, waveform, bars } = liveBubble({
+      state: "recording",
+      durationMs: 3_000,
+      peaks: [10, 10, 10],
+      gaps: [],
+    });
+
+    patchLiveVoiceBlocks(container, [voice({ status: "processing", gaps: [[1_000, 2_000]] })]);
+
+    expect(bars[1]!.classList.contains("wx-srv-voice-waveform-bar--gap")).toBe(true);
+    expect(waveform.getAttribute("aria-label")).toContain("audio gap 0:01 to 0:02");
+  });
+
+  it("announces the times of every visible gap when the live waveform has more than three", () => {
+    const { waveform } = liveBubble({
+      state: "recording",
+      durationMs: 8_000,
+      peaks: Array<number>(8).fill(10),
+      gaps: [[0, 1_000], [2_000, 3_000], [4_000, 5_000], [6_000, 7_000]],
+    });
+    expect(waveform.getAttribute("aria-label")).toBe(
+      "Live voice note waveform — audio gaps 0:00 to 0:01, 0:02 to 0:03, 0:04 to 0:05, 0:06 to 0:07",
+    );
+  });
+
   it("paints each second a dropout touches as a solid red bar and names it", () => {
     const { waveform, bars } = liveBubble({
       state: "recording", durationMs: 8000, peaks: Array.from({ length: 8 }, () => 50),

@@ -16,8 +16,8 @@ export const VOICE_MIME_PREFERENCES = [
 
 /** Raw samples above this peak are "sound": the microphone is really delivering audio. */
 const SOUND_PEAK = 1e-5;
-/** Raw samples at or below this peak are an exact digital flatline (every sample zero). */
-const FLATLINE_PEAK = 1e-7;
+/** A context prevented from starting can leave `resume()` pending until another gesture. */
+const CONTEXT_START_TIMEOUT_MS = 1_000;
 /** The server keeps at most this many gap ranges; the recorder never reports more. */
 const MAX_GAPS = 64;
 
@@ -226,6 +226,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   let openGapStartMs: number | null = null;
   let awaitingSoundFromSwap = false;
   let swappedAt = 0;
+  let swappedCtxTime = 0;
   let reconnecting = false;
   let deadWhilePaused = false;
   let flatSince = 0;
@@ -326,9 +327,11 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     }
     const mimeType = chooseMimeType(MediaRecorderCtor);
     try {
-      recorder = constructRecorder(MediaRecorderCtor, recorderStream, mimeType);
+      const startedRecorder = constructRecorder(MediaRecorderCtor, recorderStream, mimeType);
+      recorder = startedRecorder;
       sliceIndex = 0;
-      recorder.ondataavailable = (event) => {
+      startedRecorder.ondataavailable = (event) => {
+        if (recorder !== startedRecorder) return;
         if (event.data.size === 0) return;
         lastSliceAt = now();
         sliceRequestedAt = null;
@@ -344,11 +347,14 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
           options.onError?.(error);
         }
       };
-      recorder.onerror = (event) => {
+      startedRecorder.onerror = (event) => {
+        if (recorder !== startedRecorder) return;
         options.onError?.(event);
         finish();
       };
-      recorder.onstop = finish;
+      startedRecorder.onstop = () => {
+        if (recorder === startedRecorder) finish();
+      };
       releaseRecording = options.hooks.suspend("recording");
       currentSliceMs = options.sliceMs?.() ?? VOICE_SLICE_MS;
       recorder.start(currentSliceMs);
@@ -465,7 +471,12 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       cancelNotified = true;
       options.onCancel?.();
     }
-    if (state === "starting") return;
+    if (state === "starting") {
+      stopTracks(stream);
+      stream = null;
+      closeAudio();
+      return;
+    }
     state = "stopping";
     try {
       recorder?.stop();
@@ -486,12 +497,13 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
 
   function finish(): void {
     if (state === "idle") return;
-    elapsed = Math.min(accumulatedMs, VOICE_MAX_DURATION_MS);
+    elapsed = currentElapsed();
     options.onTimer?.(elapsed);
     // A dropout still open when the note ends is closed at the end of the recording.
     if (openGapStartMs !== null) {
       const startMs = Math.round(openGapStartMs);
-      pushGap(startMs, Math.max(startMs + 1, Math.round(elapsed)));
+      const endMs = Math.round(elapsed);
+      if (endMs > startMs) pushGap(startMs, endMs);
       openGapStartMs = null;
     }
     level = 0;
@@ -547,8 +559,18 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
    * the context will not run (a restricted webview, a suspended context): record directly. */
   async function buildBridge(ctx: AudioContextLike, mic: MediaStream): Promise<MediaStream | null> {
     try {
-      if (ctx.state !== "running") await ctx.resume().catch(() => undefined);
-      if (ctx.state !== "running") return null;
+      if (ctx.state !== "running") {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const timeout = new Promise<void>((resolve) => {
+            timer = setTimeoutFn(resolve, CONTEXT_START_TIMEOUT_MS);
+          });
+          await Promise.race([ctx.resume(), timeout]);
+        } finally {
+          if (timer !== undefined) clearTimeoutFn(timer);
+        }
+      }
+      if (ctx.state !== "running" || cancelled || detached) return null;
       const node = ctx.createAnalyser();
       node.fftSize = 1024;
       const dest = ctx.createMediaStreamDestination();
@@ -730,10 +752,12 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
   }
 
   function onTrackUnmute(track: MediaStreamTrack): void {
-    if (state !== "recording") return;
     // With the bridge the gap ends when sound is actually heard; a bare recorder has nothing
     // better to go on than the track itself.
-    if (audioCtx === null && openGapStartMs !== null && track.readyState === "live" && !track.muted) closeGap();
+    if (
+      (state === "recording" || state === "paused") && audioCtx === null
+      && openGapStartMs !== null && track.readyState === "live" && !track.muted
+    ) closeGap();
   }
 
   /** The microphone is gone: open the gap now and replace it. */
@@ -747,7 +771,10 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
 
   /** One microphone sample: is anything audible? Also feeds the level meter. */
   function sample(): { peak: number } | null {
-    if (!analyser || !sampleBuffer) return null;
+    if (audioCtx?.state !== "running" || !analyser || !sampleBuffer) {
+      level = 0;
+      return null;
+    }
     analyser.getFloatTimeDomainData(sampleBuffer);
     let peak = 0;
     let sumSquares = 0;
@@ -767,7 +794,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     const t = now();
     const measured = sample();
     const peak = measured?.peak ?? null;
-    if (peak !== null && peak > FLATLINE_PEAK) flatSince = t;
+    if (peak !== 0) flatSince = t;
 
     // The track itself ended or went mute (a platform that fires no event, or a missed one).
     const track = activeTrack;
@@ -776,9 +803,13 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       else if (track.muted === true) onTrackMute();
     }
 
-    if (audioCtx !== null && peak !== null) {
+    if (audioCtx !== null) {
       // Sound-confirmed reconnect: only real audio ends a gap, a fresh track is not proof.
-      if (openGapStartMs !== null && !reconnecting && peak > SOUND_PEAK) {
+      if (
+        openGapStartMs !== null && !reconnecting && activeTrack !== null && !trackIsDead(activeTrack)
+        && peak !== null && peak > SOUND_PEAK
+        && (!awaitingSoundFromSwap || audioCtx.currentTime > swappedCtxTime)
+      ) {
         closeGap();
       } else if (awaitingSoundFromSwap && openGapStartMs !== null && !reconnecting) {
         if (t - swappedAt >= newTrackSoundTimeoutMs) {
@@ -791,7 +822,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     notifyMic();
   }
 
-  function detectStall(t: number, peak: number): void {
+  function detectStall(t: number, peak: number | null): void {
     // The audio clock stood still or the context left "running".
     const ctx = audioCtx;
     if (ctx) {
@@ -820,9 +851,9 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     }
     // Seven seconds of exact digital zero: refresh the microphone quietly. This is only a gap if
     // the microphone cannot be re-acquired.
-    if (peak <= FLATLINE_PEAK && t - flatSince >= flatlineRefreshMs) {
+    if (peak === 0 && t - flatSince >= flatlineRefreshMs) {
       flatSince = t;
-      void reconnect({ silent: true, startedAtMs: currentElapsed() });
+      void reconnect();
     }
   }
 
@@ -854,8 +885,10 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
    * refresh began) and keeps trying. A swapped-in track is not a reconnect until it delivers
    * sound — the sample tick closes the gap then.
    */
-  async function reconnect(opts: { silent?: boolean; startedAtMs?: number } = {}): Promise<void> {
-    if (reconnecting || audioCtx === null || analyser === null) return;
+  async function reconnect(): Promise<void> {
+    const currentRecorder = recorder;
+    const ctx = audioCtx;
+    if (reconnecting || currentRecorder === null || ctx === null || analyser === null) return;
     if (state === "paused") {
       deadWhilePaused = true;
       return;
@@ -864,7 +897,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
     reconnecting = true;
     if (retryTimer !== null) clearTimeoutFn(retryTimer);
     retryTimer = null;
-    const startedAtMs = opts.startedAtMs ?? currentElapsed();
+    const startedAtMs = currentElapsed();
     try {
       try {
         source?.disconnect();
@@ -883,7 +916,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       } catch {
         next = null;
       }
-      if (detached || cancelled || (state !== "recording" && state !== "paused")) {
+      if (recorder !== currentRecorder || detached || cancelled || (state !== "recording" && state !== "paused")) {
         stopTracks(next);
         return;
       }
@@ -893,21 +926,18 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
         scheduleRetry();
         return;
       }
-      if (audioCtx !== null && audioCtx.state !== "running") await audioCtx.resume().catch(() => undefined);
-      if (detached || cancelled || audioCtx === null || (state !== "recording" && state !== "paused")) {
-        stopTracks(next);
-        return;
-      }
+      if (ctx.state !== "running") void ctx.resume().catch(() => undefined);
       installStream(next);
       const t = now();
       flatSince = t;
       if (openGapStartMs !== null) {
         awaitingSoundFromSwap = true;
         swappedAt = t;
+        swappedCtxTime = ctx.currentTime;
         notifyMic();
       }
     } finally {
-      reconnecting = false;
+      if (recorder === currentRecorder) reconnecting = false;
     }
   }
 

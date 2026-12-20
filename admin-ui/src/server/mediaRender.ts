@@ -533,9 +533,9 @@ function renderWaveform(
     const block = documentRef.createElement("span");
     block.className = "wx-srv-voice-gap-block";
     block.setAttribute("aria-hidden", "true");
-    const leftPct = (startMs / durationMs) * 100;
     const rawWidthPct = ((endMs - startMs) / durationMs) * 100;
-    const widthPct = Math.min(100 - leftPct, Math.max(MIN_GAP_BLOCK_PCT, rawWidthPct));
+    const widthPct = Math.min(100, Math.max(MIN_GAP_BLOCK_PCT, rawWidthPct));
+    const leftPct = Math.min((startMs / durationMs) * 100, 100 - widthPct);
     block.style.left = `${leftPct}%`;
     block.style.width = `${widthPct}%`;
     waveform.appendChild(block);

@@ -3375,10 +3375,10 @@ fake continuity.
 - **Recorder (`admin-ui/src/server/recorder.ts`).** The `AudioContext` is built inside the start tap
   (before `getUserMedia`); once the context is `running` the microphone goes
   `MediaStreamSource -> AnalyserNode -> MediaStreamDestination` and the `MediaRecorder` records the
-  destination's stream, so the microphone behind it can be replaced without ending the recording. A context
-  that stays suspended is closed and the recorder falls back to the bare microphone stream (dropouts are
-  still marked, but not repaired). A 250 ms tick reads raw samples: peak above `1e-5` is sound, at or
-  below `1e-7` an exact flatline.
+  destination's stream, so the microphone behind it can be replaced without ending the recording. If resume
+  leaves the context suspended or stays pending for one second, the context closes and the recorder uses
+  the bare microphone stream. The fallback marks dropouts and cannot replace the track. A 250 ms tick reads
+  raw samples. A peak above `1e-5` counts as sound, and a peak of zero counts as a flatline.
 - **What opens a gap:** track `ended`; track `mute` (then `muteGraceMs` 1.2 s for the same track to
   come back, else replace it); a capture stall (context not running / audio clock frozen 2 s / no slice
   3 s after it was due and still none after `requestData()`). **Seven seconds of exact zero is only a
@@ -3397,8 +3397,9 @@ fake continuity.
   (`create_attachment_from_upload`, `end_live`) and survives `finish_attachment`. `attachment_json` clamps
   them to `duration_s * 1000` and emits `"gaps"` beside `"peaks"`. While live, the hub holds them in memory
   (`LiveNote.gaps`, `LiveVoiceHub.set_gaps`) and pushes them in `state.gaps` on the socket.
-- **Timeline.** `process_voice` transcodes with `-af aresample=async=1:first_pts=0`, so a timestamp hole
-  in the recording becomes real silence: `duration_s`, the 64 `peaks` and the gaps stay on one timeline.
+- **Timeline.** `process_voice` and the live decoder use `-af aresample=async=1:first_pts=0` to fill
+  timestamp holes with silence. Playback, duration, peaks and dropout ranges then share the same timeline
+  while the note is live and after it finishes.
 - **UI.** The composer shows a persistent `.wx-srv-mic-gap-banner` (cut out / reconnecting / reconnected
   summary; cleared on a new recording, cancel, or when the note is sent or discarded) and a small input
   level meter. A finished note draws one opaque red `.wx-srv-voice-gap-block` per gap over the waveform (at

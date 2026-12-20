@@ -548,3 +548,46 @@ def test_a_timestamp_hole_is_filled_so_peaks_stay_aligned(tmp_path: Path) -> Non
     assert max(result.peaks[2:14]) > 0.5  # the first 3 s
     assert max(result.peaks[56:62]) > 0.5  # the last 3 s
     assert max(result.peaks[24:40]) < 0.05  # the silent hole, mid-recording
+
+
+@pytest.mark.anyio
+async def test_live_decode_keeps_pcm_buckets_on_the_gap_timeline() -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    assert ffmpeg is not None
+    webm = subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=300:duration=6",
+            "-af",
+            "asetpts='if(gte(N,132300),PTS+5/TB,PTS)'",
+            "-c:a",
+            "libopus",
+            "-f",
+            "webm",
+            "pipe:1",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+
+    def clock() -> float:
+        return 0.0
+
+    note = live_voice.LiveNote("note", upload_dir=Path(), clock=clock, on_audio=lambda: None)
+
+    async def on_frame(_index: int, _pcm: bytes) -> None:
+        pass
+
+    decoder = live_voice.Decoder(note, ffmpeg=ffmpeg, start_frame=0, on_frame=on_frame, clock=clock)
+    pcm = subprocess.run(
+        decoder._argv("matroska"), input=webm, check=True, capture_output=True
+    ).stdout
+    second = live_voice.RATE * 2  # two bytes per mono PCM sample
+    assert 10.5 <= len(pcm) / second <= 11.6
+    assert not any(pcm[4 * second : 7 * second])
+    assert any(pcm[9 * second : 10 * second])

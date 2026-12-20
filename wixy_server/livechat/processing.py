@@ -679,6 +679,8 @@ def reencode_still_as_jpeg(image: Image.Image, *, long_edge: int, quality: int) 
 
 _VOICE_DURATION_CAP_S = 4 * 60 * 60.0
 VOICE_DURATION_CAP_S = _VOICE_DURATION_CAP_S
+VOICE_TIMELINE_FILTER = "aresample=async=1:first_pts=0"
+"""Pad capture timestamp holes with silence on the finished and live playback timelines."""
 """The voice duration cap (spec/server-chat/06 §1: 4 hours, a runaway guard — it was R11's 15
 minutes), exported for the transcription job's own bounds."""
 _VOICE_PEAK_BUCKETS = 64
@@ -774,7 +776,7 @@ def process_voice(src: Path, *, output_dir: Path, ffmpeg: str, ffprobe: str) -> 
         # silence and `first_pts=0` anchors the start, so the duration, the peaks and the
         # dropout gap ranges all stay on one timeline.
         "-af",
-        "aresample=async=1:first_pts=0",
+        VOICE_TIMELINE_FILTER,
         "-c:a",
         "aac",
         "-b:a",

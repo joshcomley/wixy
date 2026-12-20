@@ -106,9 +106,6 @@ class PooledFileResponse(FileResponse):
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         scope_type = scope["type"]
         send_header_only = scope_type == "http" and scope["method"].upper() == "HEAD"
-        send_pathsend = scope_type == "http" and "http.response.pathsend" in scope.get(
-            "extensions", {}
-        )
 
         req_headers = Headers(scope=scope)
         http_range = req_headers.get("range")
@@ -120,7 +117,7 @@ class PooledFileResponse(FileResponse):
         )
 
         if not use_range or http_range is None:
-            await self._send_simple(send, send_header_only, send_pathsend)
+            await self._send_simple(send, send_header_only)
         else:
             try:
                 ranges = _parse_byte_ranges(
@@ -137,7 +134,7 @@ class PooledFileResponse(FileResponse):
                 return
 
             if not ranges:
-                await self._send_simple(send, send_header_only, send_pathsend)
+                await self._send_simple(send, send_header_only)
             elif len(ranges) == 1:
                 start, end = ranges[0]
                 await self._send_single_range(send, start, end, self._size, send_header_only)
@@ -170,14 +167,12 @@ class PooledFileResponse(FileResponse):
         if not more_body:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
 
-    async def _send_simple(self, send: Send, send_header_only: bool, send_pathsend: bool) -> None:
+    async def _send_simple(self, send: Send, send_header_only: bool) -> None:
         await send(
             {"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers}
         )
         if send_header_only:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
-        elif send_pathsend:
-            await send({"type": "http.response.pathsend", "path": str(self.path)})
         else:
             await self._send_range(send, 0, self._size, more_body=False)
 

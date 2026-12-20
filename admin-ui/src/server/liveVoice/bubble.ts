@@ -171,7 +171,11 @@ export function renderLiveVoice(
     const total = peaks.length;
     const first = Math.max(0, total - LIVE_WAVEFORM_BARS);
     // A bar is one second; a second any dropout touches is painted solid red.
-    const gaps = normalizeGaps(model?.gaps ?? current.gaps);
+    // The promoted attachment carries the final ranges, which may arrive ahead of the socket.
+    const rawGaps = current.status !== "live" && current.gaps !== undefined
+      ? current.gaps
+      : model?.gaps ?? current.gaps;
+    const gaps = normalizeGaps(rawGaps);
     const inGap = (index: number): boolean => {
       const startMs = (first + index) * 1000;
       const endMs = startMs + 1000;
@@ -186,7 +190,7 @@ export function renderLiveVoice(
     const live = !ended() && !paused();
     bars.forEach((bar, index) => bar.classList.toggle("wx-srv-voice-waveform-bar--edge", live && index === shown.length - 1));
     const visibleGaps = gaps.filter(([, gapEnd]) => gapEnd > first * 1000);
-    waveform.setAttribute("aria-label", waveformLabel("Live voice note waveform", visibleGaps));
+    waveform.setAttribute("aria-label", waveformLabel("Live voice note waveform", visibleGaps, visibleGaps.length));
     // The playhead sits on the bar for the second being played, when that bar is on screen.
     const bucket = Math.floor(positionSamples() / SAMPLE_RATE);
     const visible = (streaming() || resumeSamples !== null) && bucket >= first && bucket < total;
