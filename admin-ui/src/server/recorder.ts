@@ -385,6 +385,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       };
       startedRecorder.onerror = (event) => {
         if (recorder !== startedRecorder) return;
+        if (state === "recording") settleFlatlineBeforeEndingSegment();
         accumulatedMs = currentElapsed();
         state = "stopping";
         options.onError?.(event);
@@ -436,7 +437,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
 
   function pause(): void {
     if (state !== "recording") return;
-    if (foregroundFlatlineAtMs !== null) checkForegroundFlatline(sample()?.peak ?? null);
+    settleFlatlineBeforeEndingSegment();
     hiddenFlatline = null;
     state = "paused";
     accumulatedMs = Math.min(accumulatedMs + Math.max(0, now() - segmentStartedAt), VOICE_MAX_DURATION_MS);
@@ -501,7 +502,7 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       return;
     }
     if (state === "recording") {
-      if (foregroundFlatlineAtMs !== null) checkForegroundFlatline(sample()?.peak ?? null);
+      settleFlatlineBeforeEndingSegment();
       accumulatedMs = Math.min(accumulatedMs + Math.max(0, now() - segmentStartedAt), VOICE_MAX_DURATION_MS);
     }
     state = "stopping";
@@ -851,6 +852,15 @@ export function createVoiceRecorder(options: VoiceRecorderOptions): VoiceRecorde
       hiddenFlatline = null;
     }
     return onset;
+  }
+
+  function settleFlatlineBeforeEndingSegment(): void {
+    if (openGapStartMs !== null || reconnecting) return;
+    const onset = consumeOverdueHiddenOnset();
+    if (onset === null) return;
+    // The segment is ending, so a suspended analyser cannot supply another sample for it.
+    const peak = sample()?.peak ?? null;
+    if (peak === null || peak === 0) openGap(onset, true);
   }
 
   function openGap(atMs: number, beganHidden = isHidden()): void {

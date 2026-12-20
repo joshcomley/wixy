@@ -278,7 +278,7 @@ function peelUrl(raw: string): { url: string; trailing: string } {
       const kind = last === ")" ? "parens" : "brackets";
       if (imbalance[kind] <= 0) break;
       imbalance[kind] -= 1;
-    } else if (!".,!?;:'\"*".includes(last)) {
+    } else if (!".,!?;:'\"".includes(last)) {
       break;
     }
     end -= 1;

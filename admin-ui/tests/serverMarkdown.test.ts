@@ -30,6 +30,13 @@ describe("server markdown", () => {
     expect(render(url).querySelector("a")?.getAttribute("href")).toBe(url);
   });
 
+  it("preserves a wildcard at the end of a bare URL", () => {
+    const url = "https://example.com/search?pattern=report*";
+    expect(render(`Search ${url}.`).querySelector("a")?.getAttribute("href")).toBe(url);
+    const italic = render("*https://example.com/search?pattern=report*");
+    expect(italic.querySelector("em a")?.getAttribute("href")).toBe(url.slice(0, -1));
+  });
+
   it("does not reuse failed inline closer searches from a link label", () => {
     const el = render("[Label *word and `](https://example.com/) then *italic* and `code`");
     expect(el.querySelector("a")?.textContent).toBe("Label *word and `");

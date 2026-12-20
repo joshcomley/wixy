@@ -776,6 +776,42 @@ describe("background app switching (hidden document)", () => {
     recorder.cancel();
   });
 
+  it.each(["stop while hidden", "stop during resume", "pause during resume", "recorder error during resume"])(
+    "keeps the overdue hidden flatline in the saved recording on %s",
+    async (ending) => {
+      const w = world();
+      const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+      const { recorder, stops } = make(w, { document: doc, monitorIntervalMs: 3_000 });
+      await recorder.start();
+
+      doc.visibilityState = "hidden";
+      doc.dispatchEvent(new Event("visibilitychange"));
+      w.audio.level = 0;
+      await vi.advanceTimersByTimeAsync(5_250);
+      expect(lastStatus(w).cutout).toBe(false);
+
+      if (ending !== "stop while hidden") {
+        w.ctx.state = "suspended";
+        w.ctx.resumable = false;
+        doc.visibilityState = "visible";
+        doc.dispatchEvent(new Event("visibilitychange"));
+      }
+
+      if (ending === "recorder error during resume") {
+        FakeRecorder.last.onerror?.(new Event("error"));
+        FakeRecorder.last.stop();
+      } else {
+        if (ending === "pause during resume") {
+          recorder.pause();
+          recorder.resume();
+        }
+        recorder.stop();
+      }
+
+      expect(stops[0]?.gaps).toEqual([[3_000, 5_250]]);
+    },
+  );
+
   it("retains the hidden flatline onset when a hidden poll cannot read suspended audio", async () => {
     const w = world();
     const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
