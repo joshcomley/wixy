@@ -17,11 +17,12 @@ describe("server markdown", () => {
   });
 
   it("linkifies bare URLs with the sentence punctuation peeled", () => {
-    const el = render("see https://example.com/x_y_z. ok (https://a.com/Foo_(bar))");
+    const el = render("see https://example.com/x_y_z. ok (https://a.com/Foo_(bar)) https://youtu.be/abc123_");
     const links = el.querySelectorAll("a");
-    expect(links).toHaveLength(2);
+    expect(links).toHaveLength(3);
     expect(links[0]?.getAttribute("href")).toBe("https://example.com/x_y_z");
     expect(links[1]?.getAttribute("href")).toBe("https://a.com/Foo_(bar)");
+    expect(links[2]?.getAttribute("href")).toBe("https://youtu.be/abc123_");
     expect(el.querySelector("em")).toBeNull();
     expect(links[0]?.rel).toBe("noopener noreferrer");
   });
@@ -102,6 +103,9 @@ describe("server markdown", () => {
     expect(boxes[1]?.checked).toBe(false);
     expect((el.querySelector("ol") as HTMLOListElement).start).toBe(3);
     expect(el.querySelectorAll("ol li")).toHaveLength(2);
+
+    const deep = render("1. first\n  - sub A\n    - sub B");
+    expect(deep.querySelector("ol > li > ul > li > ul > li")?.textContent).toBe("sub B");
   });
 
   it("paragraph break parity and no stray text between blocks", () => {

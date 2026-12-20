@@ -237,7 +237,7 @@ function peelUrl(raw: string): { url: string; trailing: string } {
   for (;;) {
     const last = url.slice(-1);
     if (last === "") break;
-    if (".,!?;:'\"]*_~".includes(last)) {
+    if (".,!?;:'\"]*".includes(last)) {
       // fallthrough to peel
     } else if (last === ")") {
       if (countChar(url, "(") >= countChar(url, ")")) break;
@@ -523,7 +523,7 @@ function renderList(
     const m = listMatch(lines[i] ?? "");
     if (!isSibling(m)) break;
     const itemLines: string[] = [m.content];
-    const contentIndent = m.contentIndent;
+    let childStripIndent = m.contentIndent;
     i += 1;
     while (i < lines.length) {
       const line = lines[i] ?? "";
@@ -531,7 +531,7 @@ function renderList(
         let j = i;
         while (j < lines.length && isBlank(lines[j] ?? "")) j += 1;
         const next = lines[j];
-        if (next !== undefined && indentWidth(next) >= contentIndent) {
+        if (next !== undefined && indentWidth(next) >= childStripIndent) {
           for (let k = i; k < j; k += 1) itemLines.push("");
           i = j;
           continue;
@@ -539,18 +539,16 @@ function renderList(
         if (next !== undefined && isSibling(listMatch(next))) i = j;
         break;
       }
-      if (indentWidth(line) >= contentIndent) {
-        itemLines.push(stripIndent(line, contentIndent));
+      const nested = listMatch(line);
+      if (nested !== null && nested.indent - base >= 2 && nested.indent < childStripIndent) {
+        childStripIndent = nested.indent;
+      }
+      if (indentWidth(line) >= childStripIndent) {
+        itemLines.push(stripIndent(line, childStripIndent));
         i += 1;
         continue;
       }
-      const nested = listMatch(line);
       if (nested !== null) {
-        if (nested.indent - base >= 2) {
-          itemLines.push(line.trimStart());
-          i += 1;
-          continue;
-        }
         break;
       }
       if (interruptsParagraph(line)) break;
