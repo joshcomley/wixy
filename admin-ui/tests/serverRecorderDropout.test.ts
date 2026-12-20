@@ -447,6 +447,29 @@ describe("a dead microphone (rule 1)", () => {
     recorder.cancel();
   });
 
+  it("keeps a microphone that recovered from mute while recording was paused", async () => {
+    const w = world();
+    const { recorder } = make(w);
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const track = w.tracks[0]!;
+    w.audio.level = 0;
+    track.fire("mute");
+    await vi.advanceTimersByTimeAsync(500);
+    recorder.pause();
+    track.fire("unmute");
+    w.audio.level = 0.1;
+    await vi.advanceTimersByTimeAsync(2_000);
+    recorder.resume();
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(w.gum).toHaveBeenCalledTimes(1);
+    expect(track.stopped).toBe(false);
+    expect(lastStatus(w).cutout).toBe(false);
+    expect(recorder.gaps).toEqual([[1_000, 1_500]]);
+    recorder.cancel();
+  });
+
   it("a swapped-in microphone that stays silent is replaced again", async () => {
     const w = world();
     const { recorder } = make(w);
@@ -496,6 +519,24 @@ describe("a dead microphone (rule 1)", () => {
     expect(recorder.gaps).toEqual(gaps);
   });
 
+  it("keeps healthy audio between dropouts when the gap history fills up", async () => {
+    const w = world();
+    const { recorder, stops } = make(w, { audioContext: () => null });
+    await recorder.start();
+    const track = w.tracks[0]!;
+    for (let i = 0; i < 65; i += 1) {
+      vi.advanceTimersByTime(900);
+      track.fire("mute");
+      vi.advanceTimersByTime(100);
+      track.fire("unmute");
+    }
+    recorder.stop();
+    const gaps = stops[0]!.gaps;
+    expect(gaps).toHaveLength(64);
+    expect(gaps.every(([start, end]) => end - start === 100)).toBe(true);
+    expect(gaps.at(-1)).toEqual([64_900, 65_000]);
+  });
+
   it("never auto-pauses the recorder through a 25 s outage", async () => {
     const w = world({ plan: ["ok", ...Array<"reject">(40).fill("reject")] });
     const { recorder } = make(w);
@@ -522,6 +563,24 @@ describe("a dead microphone (rule 1)", () => {
     expect(w.gum).toHaveBeenCalledTimes(1);
     expect(recorder.gaps).toEqual([[3_000, 5_000]]);
     recorder.cancel();
+  });
+
+  it("closes a direct recording's gap when polling detects an unmute", async () => {
+    const w = world();
+    const { recorder, stops } = make(w, { audioContext: () => null });
+    await recorder.start();
+    const track = w.tracks[0]!;
+    track.muted = true;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(lastStatus(w).cutout).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    track.muted = false;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(lastStatus(w).cutout).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    recorder.stop();
+    expect(stops[0]!.gaps).toEqual([[250, 1_500]]);
   });
 });
 

@@ -551,6 +551,53 @@ def test_a_timestamp_hole_is_filled_so_peaks_stay_aligned(tmp_path: Path) -> Non
 
 
 @pytest.mark.anyio
+async def test_subsecond_timestamp_hole_is_filled_on_both_timelines(tmp_path: Path) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
+    assert ffmpeg is not None and ffprobe is not None
+    src = tmp_path / "short-hole.webm"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=300:sample_rate=48000:duration=2",
+            "-af",
+            "asetpts='if(gte(N,48000),PTS+0.08/TB,PTS)'",
+            "-c:a",
+            "libopus",
+            str(src),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    result = processing.process_voice(
+        src, output_dir=tmp_path / "out", ffmpeg=ffmpeg, ffprobe=ffprobe
+    )
+    assert 2.06 <= result.duration_s <= 2.12
+    assert min(result.peaks[30:36]) < 0.2
+
+    def clock() -> float:
+        return 0.0
+
+    async def on_frame(_index: int, _pcm: bytes) -> None:
+        pass
+
+    note = live_voice.LiveNote("note", upload_dir=tmp_path, clock=clock, on_audio=lambda: None)
+    decoder = live_voice.Decoder(note, ffmpeg=ffmpeg, start_frame=0, on_frame=on_frame, clock=clock)
+    pcm = subprocess.run(
+        decoder._argv("matroska"), input=src.read_bytes(), check=True, capture_output=True
+    ).stdout
+    second = live_voice.RATE * 2
+    # The timestamp jumps shortly after 1 s. Audio must resume after the inserted silence.
+    assert not any(pcm[second * 104 // 100 : second * 106 // 100])
+    assert any(pcm[second * 112 // 100 : second * 114 // 100])
+
+
+@pytest.mark.anyio
 async def test_live_decode_keeps_pcm_buckets_on_the_gap_timeline() -> None:
     ffmpeg = shutil.which("ffmpeg")
     assert ffmpeg is not None
