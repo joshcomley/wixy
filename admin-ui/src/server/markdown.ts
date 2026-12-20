@@ -137,8 +137,17 @@ function indexCodeClosers(s: string): Map<number, number> {
   return closers;
 }
 
+type ResolvedLink = { close: number; dest: ParsedDest };
+
 /** Position of the closer of an emphasis-style delimiter, or -1. */
-function findCloser(s: string, from: number, ch: string, n: number, codeClosers: ReadonlyMap<number, number>): number {
+function findCloser(
+  s: string,
+  from: number,
+  ch: string,
+  n: number,
+  codeClosers: ReadonlyMap<number, number>,
+  linkCache: Map<number, ResolvedLink | null> | null,
+): number {
   let j = from;
   while (j < s.length) {
     const c = s.charAt(j);
@@ -150,6 +159,13 @@ function findCloser(s: string, from: number, ch: string, n: number, codeClosers:
       const len = runLength(s, j);
       j = (codeClosers.get(j) ?? j) + len;
       continue;
+    }
+    if (c === "[" && linkCache !== null) {
+      const link = resolveLinkAt(s, j, codeClosers, linkCache);
+      if (link !== null) {
+        j = link.dest.end;
+        continue;
+      }
     }
     if (c === ch) {
       const len = runLength(s, j);
@@ -193,14 +209,22 @@ function resolveLinkAt(
   s: string,
   open: number,
   codeClosers: ReadonlyMap<number, number>,
-): { close: number; dest: ParsedDest } | null {
+  cache?: Map<number, ResolvedLink | null>,
+): ResolvedLink | null {
+  const cached = cache?.get(open);
+  if (cached !== undefined) return cached;
   for (const closers of [codeClosers, null]) {
     const close = findLabelEnd(s, open, closers);
     if (close !== -1 && s.charAt(close + 1) === "(") {
       const dest = parseDest(s, close + 1);
-      if (dest !== null) return { close, dest };
+      if (dest !== null) {
+        const resolved = { close, dest };
+        cache?.set(open, resolved);
+        return resolved;
+      }
     }
   }
+  cache?.set(open, null);
   return null;
 }
 
@@ -294,6 +318,7 @@ function renderInline(
   inLink: boolean,
 ): void {
   const codeClosers = indexCodeClosers(s);
+  const linkCache = new Map<number, ResolvedLink | null>();
   // A failed search describes only this string, never a parent or a nested label.
   const failed = new Set<string>();
   let buf = "";
@@ -371,7 +396,7 @@ function renderInline(
     }
 
     if (c === "[" && depth < MAX_INLINE_DEPTH) {
-      const resolved = resolveLinkAt(s, i, codeClosers);
+      const resolved = resolveLinkAt(s, i, codeClosers, linkCache);
       if (resolved !== null) {
         const { close, dest } = resolved;
         const label = s.slice(i + 1, close);
@@ -405,7 +430,8 @@ function renderInline(
         (c !== "_" || !isAlnumAt(s, i - 1));
       if (openOk) {
         const key = c + String(n);
-        const closer = failed.has(key) ? -1 : findCloser(s, i + n, c, n, codeClosers);
+        const closerLinks = depth + 1 < MAX_INLINE_DEPTH ? linkCache : null;
+        const closer = failed.has(key) ? -1 : findCloser(s, i + n, c, n, codeClosers, closerLinks);
         if (closer !== -1) {
           const inner = s.slice(i + n, closer);
           flush();
