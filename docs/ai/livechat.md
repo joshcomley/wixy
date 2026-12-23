@@ -3412,8 +3412,8 @@ fake continuity.
   (`create_attachment_from_upload`, `end_live`) and survives `finish_attachment`. `attachment_json` clamps
   them to `duration_s * 1000` and emits `"gaps"` beside `"peaks"`. While live, the hub holds them in memory
   (`LiveNote.gaps`, `LiveVoiceHub.set_gaps`) and pushes them in `state.gaps` on the socket.
-- **Timeline.** `process_voice` and the live decoder use `-af aresample=async=1:first_pts=0:min_hard_comp=0.002`
-  to fill timestamp holes with silence while allowing millisecond timestamp rounding. Playback,
+- **Timeline.** `process_voice` and the live decoder use `-af aresample=async=1:first_pts=0:min_hard_comp=0.010`
+  to fill timestamp holes with silence while allowing small packet timing variations. Playback,
   duration, peaks and dropout ranges share that timeline while the note is live and after it finishes.
 - **UI.** The composer shows a persistent `.wx-srv-mic-gap-banner` and a small input level meter. The
   banner reports recovery during recording and summarizes lost audio after stop. It clears on a new
@@ -3425,6 +3425,20 @@ fake continuity.
 
 Tests: `test_livechat_voice_gaps.py`, `admin-ui/tests/serverRecorderDropout.test.ts`,
 `serverVoiceGaps.test.ts`, `serverThreadMicGaps.test.ts`.
+
+### Voice note timing and crackle
+
+The microphone can deliver continuous audio even when WebM packet timestamps vary by a few
+milliseconds. At a 2 ms threshold FFmpeg dropped samples for early packets and inserted silence
+when the timestamps caught up. On a steady tone this produced repeated interruptions in both
+playback paths. The 10 ms tolerance covers the observed jitter (up to 7 ms in a sample of browser
+recordings). Shorter discrepancies can pass without padding. Larger stalls still move the
+timeline forward, keeping gap markers and waveform peaks aligned.
+
+Keep the filter shared. Test both the live PCM and the finished AAC rendition with a continuous
+tone in 60 ms Opus packets with alternating 4 ms timestamp offsets. Check that the tone stays
+audible throughout and that separate 80 ms and multi-second holes still produce silence.
+Existing AAC files retain any cuts or padding already encoded into them.
 
 ## Sender hues
 
