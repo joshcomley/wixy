@@ -463,6 +463,12 @@ describe("Server message action menu: opened by holding a message", () => {
       touch(second.bubble, "contextmenu", 2);
       expect(secondMenu.hidden).toBe(true);
       expect(first.bubble.querySelector(".wx-srv-message-actions-arming")).not.toBeNull();
+      touch(second.bubble, "pointerup", 2);
+      touch(first.bubble, "pointerup");
+      first.controller.close();
+      // A browser's own long press: a touch `contextmenu`, which never says it is primary.
+      touch(second.bubble, "contextmenu", 2);
+      expect(secondMenu.hidden).toBe(false);
     } finally {
       second.controller.teardown();
       first.controller.teardown();

@@ -510,6 +510,9 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
 
   function open(at: { readonly x: number; readonly y: number } | null): void {
     if (!menu.hidden) return; // a long press can arrive twice: our own timer and the browser's
+    // Another message's menu is waiting for the finger that opened it, so this is a second finger.
+    // (`isPrimary` cannot tell: it is always false on a `contextmenu`.)
+    if (documentRef.querySelector(`.${ARMING_CLASS}`) !== null) return;
     openedAt = at;
     quote = deps.selectedQuote?.(message) ?? null;
     reply.textContent = quote === null ? "Reply" : "Reply to selection";
@@ -758,8 +761,6 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
   const onContextMenu = (event: MouseEvent): void => {
     if (bubble.classList.contains(SELECTING_CLASS)) return; // the phone's own word selection
     event.preventDefault();
-    const pointer = event as PointerEvent;
-    if (pointer.pointerType === "touch" && pointer.isPrimary === false) return;
     const { clientX: x, clientY: y } = event;
     open(x === 0 && y === 0 ? null : { x, y }); // the keyboard's menu key has no position
   };
@@ -782,7 +783,7 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     return event.pointerType === "touch" && (event.isPrimary || event.pointerId === touchPointer);
   }
   const onPointerDown = (event: PointerEvent): void => {
-    if (event.pointerType !== "touch" || event.isPrimary === false || bubble.classList.contains(SELECTING_CLASS)) return;
+    if (event.pointerType !== "touch" || bubble.classList.contains(SELECTING_CLASS)) return;
     if (touchPointer !== null && !openingFingerGone(event)) return; // a second finger
     touchPointer = event.pointerId;
     documentRef.addEventListener("pointerup", onPointerEnd, true);
