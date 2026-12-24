@@ -2535,6 +2535,11 @@ token for a live tap and closes the scene if the refreshed history drops its mes
 For a gift opened from an older stretch of history, renewal checks that message directly.
 A delayed confirmation cannot restore a deleted message or open a gift older than the
 newest one already seen in history.
+Gift confirmations that overlap renewal wait for all the history pages and anchor checks.
+If the gift is missing, the thread checks its sequence with the current token before
+showing it. A superseded refresh cannot apply its old rows. If verification fails, the
+confirmation stays hidden until history or live delivery can recover the message.
+A missing older anchor also clears any pending reply and blocks stale quotes.
 
 Bubble’s first tap on a live gift opens the scene locally and sends the message number to `POST server/gift/open`.
 Cupcake’s matching scene listens for the temporary `gift_open` signal. Display names are UI
