@@ -28,6 +28,61 @@ const QUOTE_RE = /^ {0,3}>/;
 const LIST_RE = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(\S.*)$/;
 const TABLE_DIVIDER_RE = /^:?-+:?$/;
 
+class SourceText {
+  constructor(
+    readonly text: string,
+    readonly positions: readonly number[] | null = null,
+    readonly end = 0,
+  ) {}
+
+  slice(start: number, end = this.text.length): SourceText {
+    return new SourceText(this.text.slice(start, end), this.positions?.slice(start, end) ?? null,
+      this.positions?.[end] ?? this.end);
+  }
+
+  trim(): SourceText {
+    return this.slice(this.text.length - this.text.trimStart().length, this.text.trimEnd().length);
+  }
+}
+
+const EMPTY_TEXT = new SourceText("");
+const sourcePositions = new WeakMap<Text, readonly number[]>();
+
+/** UTF-16 offsets into a Markdown text node's original message. */
+export function markdownSourcePositions(node: Text): readonly number[] | undefined {
+  return sourcePositions.get(node);
+}
+
+function appendText(container: HTMLElement, source: SourceText): void {
+  if (source.text === "") return;
+  const node = container.ownerDocument.createTextNode(source.text);
+  if (source.positions !== null) sourcePositions.set(node, source.positions);
+  container.appendChild(node);
+}
+
+function joinLines(lines: readonly SourceText[]): SourceText {
+  const text = lines.map((line) => line.text).join("\n");
+  if (!lines.some((line) => line.positions !== null)) return new SourceText(text);
+  const positions = lines.flatMap((line, i) =>
+    i + 1 === lines.length ? line.positions ?? [] : [...line.positions ?? [], line.positions === null ? -1 : line.end],
+  );
+  return new SourceText(text, positions, lines.at(-1)?.end);
+}
+
+function sourceLines(source: string, mapSource: boolean): SourceText[] {
+  let offset = 0;
+  const lines = source.split(/(\r\n?|\n)/);
+  const result: SourceText[] = [];
+  for (let i = 0; i < lines.length; i += 2) {
+    const line = lines[i] ?? "";
+    const end = offset + line.length;
+    const positions = mapSource ? Array.from({ length: line.length }, (_, j) => offset + j) : null;
+    result.push(new SourceText(line, positions, end));
+    offset = end + (lines[i + 1]?.length ?? 0);
+  }
+  return result;
+}
+
 interface ListMatch {
   indent: number;
   marker: string;
@@ -69,7 +124,7 @@ function listMatch(line: string): ListMatch | null {
   };
 }
 
-function stripIndent(line: string, width: number): string {
+function indentEnd(line: string, width: number): number {
   let w = 0;
   let i = 0;
   while (i < line.length && w < width) {
@@ -79,7 +134,7 @@ function stripIndent(line: string, width: number): string {
     else break;
     i += 1;
   }
-  return line.slice(i);
+  return i;
 }
 
 /** True when `line` starts a block that may interrupt a paragraph. */
@@ -312,23 +367,29 @@ function peelUrl(raw: string): { url: string; trailing: string } {
 
 function renderInline(
   container: HTMLElement,
-  s: string,
+  source: SourceText,
   doc: Document,
   depth: number,
   inLink: boolean,
 ): void {
+  const s = source.text;
   const codeClosers = indexCodeClosers(s);
   const linkCache = new Map<number, ResolvedLink | null>();
   // A failed search describes only this string, never a parent or a nested label.
   const failed = new Set<string>();
   let buf = "";
-  const flush = (): void => {
-    if (buf !== "") {
-      container.appendChild(doc.createTextNode(buf));
-      buf = "";
-    }
+  let positions: number[] | null = source.positions === null ? null : [];
+  const add = (start: number, end: number): void => {
+    buf += s.slice(start, end);
+    if (positions === null || source.positions === null) return;
+    for (let j = start; j < end; j += 1) positions.push(source.positions[j]!);
   };
-  const wrap = (tag: "em" | "strong" | "del", cls: string, inner: string): HTMLElement => {
+  const flush = (): void => {
+    appendText(container, new SourceText(buf, positions));
+    buf = "";
+    if (positions !== null) positions = [];
+  };
+  const wrap = (tag: "em" | "strong" | "del", cls: string, inner: SourceText): HTMLElement => {
     const node = doc.createElement(tag);
     node.className = cls;
     renderInline(node, inner, doc, depth + 1, inLink);
@@ -342,14 +403,14 @@ function renderInline(
     if (!isAlnumAt(s, i - 1)) {
       const path = readWindowsPath(s, i);
       if (path !== undefined) {
-        buf += path;
+        add(i, i + path.length);
         i += path.length;
         continue;
       }
     }
 
     if (c === "\\" && i + 1 < s.length && ESCAPABLE.includes(s.charAt(i + 1))) {
-      buf += s.charAt(i + 1);
+      add(i + 1, i + 2);
       i += 2;
       continue;
     }
@@ -358,18 +419,18 @@ function renderInline(
       const n = runLength(s, i);
       const end = codeClosers.get(i);
       if (end === undefined) {
-        buf += s.slice(i, i + n);
+        add(i, i + n);
         i += n;
         continue;
       }
-      let code = s.slice(i + n, end);
-      if (code.length > 2 && code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "") {
+      let code = source.slice(i + n, end);
+      if (code.text.length > 2 && code.text.startsWith(" ") && code.text.endsWith(" ") && code.text.trim() !== "") {
         code = code.slice(1, -1);
       }
       flush();
       const node = doc.createElement("code");
       node.className = "wx-srv-md-inline-code";
-      node.textContent = code;
+      appendText(node, code);
       container.appendChild(node);
       i = end + n;
       continue;
@@ -386,9 +447,9 @@ function renderInline(
           a.href = url;
           a.rel = "noopener noreferrer";
           a.target = "_blank";
-          a.textContent = url;
+          appendText(a, source.slice(i, i + url.length));
           container.appendChild(a);
-          buf += trailing;
+          add(i + url.length, i + url.length + trailing.length);
           i += m[0].length;
           continue;
         }
@@ -407,16 +468,16 @@ function renderInline(
           a.rel = "noopener noreferrer";
           a.target = "_blank";
           if (dest.title !== null && dest.title !== "") a.title = dest.title;
-          renderInline(a, label, doc, depth + 1, true);
+          renderInline(a, source.slice(i + 1, close), doc, depth + 1, true);
           container.appendChild(a);
         } else {
           // A refused scheme (javascript:, data:, ...) or a relative target stays literal text.
-          buf += s.slice(i, dest.end);
+          add(i, dest.end);
         }
         i = dest.end;
         continue;
       }
-      buf += c;
+      add(i, i + 1);
       i += 1;
       continue;
     }
@@ -433,7 +494,7 @@ function renderInline(
         const closerLinks = depth + 1 < MAX_INLINE_DEPTH ? linkCache : null;
         const closer = failed.has(key) ? -1 : findCloser(s, i + n, c, n, codeClosers, closerLinks);
         if (closer !== -1) {
-          const inner = s.slice(i + n, closer);
+          const inner = source.slice(i + n, closer);
           flush();
           if (c === "~") container.appendChild(wrap("del", "wx-srv-md-del", inner));
           else if (n === 1) container.appendChild(wrap("em", "wx-srv-md-em", inner));
@@ -449,12 +510,12 @@ function renderInline(
         }
         failed.add(key);
       }
-      buf += s.slice(i, i + run);
+      add(i, i + run);
       i += run;
       continue;
     }
 
-    buf += c;
+    add(i, i + 1);
     i += 1;
   }
   flush();
@@ -468,61 +529,74 @@ interface BlockCtx {
   doc: Document;
 }
 
-function appendInline(container: HTMLElement, text: string, ctx: BlockCtx): void {
+function appendInline(container: HTMLElement, text: SourceText, ctx: BlockCtx): void {
   renderInline(container, text, ctx.doc, 0, false);
 }
 
-function splitRow(line: string): string[] {
-  let s = line.trim();
-  if (s.startsWith("|")) s = s.slice(1);
-  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+function splitRow(line: SourceText): SourceText[] {
+  let row = line.trim();
+  if (row.text.startsWith("|")) row = row.slice(1);
+  if (row.text.endsWith("|") && !row.text.endsWith("\\|")) row = row.slice(0, row.text.length - 1);
+  const s = row.text;
   const codeClosers = indexCodeClosers(s);
-  const cells: string[] = [];
+  const cells: SourceText[] = [];
   let cur = "";
+  let positions: number[] | null = row.positions === null ? null : [];
+  const add = (start: number, end: number): void => {
+    cur += s.slice(start, end);
+    if (positions === null || row.positions === null) return;
+    for (let j = start; j < end; j += 1) positions.push(row.positions[j]!);
+  };
   let i = 0;
   while (i < s.length) {
     const c = s.charAt(i);
     if (c === "\\" && s.charAt(i + 1) === "|") {
-      cur += "\\|";
+      add(i, i + 2);
       i += 2;
     } else if (c === "`") {
       const n = runLength(s, i);
       const end = codeClosers.get(i);
       if (end === undefined) {
-        cur += s.slice(i, i + n);
+        add(i, i + n);
         i += n;
       } else {
-        cur += s.slice(i, end + n).replace(/\\\|/g, "|");
-        i = end + n;
+        // Table parsing unescapes pipes even inside inline code.
+        const stop = end + n;
+        while (i < stop) {
+          if (s.charAt(i) === "\\" && s.charAt(i + 1) === "|") i += 1;
+          add(i, i + 1);
+          i += 1;
+        }
       }
     } else if (c === "|") {
-      cells.push(cur.trim());
+      cells.push(new SourceText(cur, positions).trim());
       cur = "";
+      if (positions !== null) positions = [];
       i += 1;
     } else {
-      cur += c;
+      add(i, i + 1);
       i += 1;
     }
   }
-  cells.push(cur.trim());
+  cells.push(new SourceText(cur, positions).trim());
   return cells;
 }
 
-function isTableStart(lines: string[], i: number): boolean {
+function isTableStart(lines: SourceText[], i: number): boolean {
   const head = lines[i];
   const delim = lines[i + 1];
   if (head === undefined || delim === undefined) return false;
-  if (!head.includes("|") || !delim.includes("-")) return false;
+  if (!head.text.includes("|") || !delim.text.includes("-")) return false;
   const dividers = splitRow(delim);
-  if (!dividers.every((cell) => TABLE_DIVIDER_RE.test(cell))) return false;
+  if (!dividers.every((cell) => TABLE_DIVIDER_RE.test(cell.text))) return false;
   const columns = splitRow(head).length;
   return columns <= MAX_TABLE_COLUMNS && columns === dividers.length;
 }
 
-function renderTable(container: HTMLElement, lines: string[], start: number, ctx: BlockCtx): number {
+function renderTable(container: HTMLElement, lines: SourceText[], start: number, ctx: BlockCtx): number {
   const doc = ctx.doc;
-  const head = splitRow(lines[start] ?? "");
-  const aligns = splitRow(lines[start + 1] ?? "").map((d) => {
+  const head = splitRow(lines[start] ?? EMPTY_TEXT);
+  const aligns = splitRow(lines[start + 1] ?? EMPTY_TEXT).map(({ text: d }) => {
     const left = d.startsWith(":");
     const right = d.endsWith(":");
     return left && right ? "center" : right ? "right" : left ? "left" : "";
@@ -531,14 +605,14 @@ function renderTable(container: HTMLElement, lines: string[], start: number, ctx
   wrapEl.className = "wx-srv-md-table-wrap";
   const table = doc.createElement("table");
   table.className = "wx-srv-md-table";
-  const makeRow = (cells: string[], tag: "th" | "td"): HTMLTableRowElement => {
+  const makeRow = (cells: SourceText[], tag: "th" | "td"): HTMLTableRowElement => {
     const tr = doc.createElement("tr");
     const count = Math.min(cells.length, head.length);
     for (let c = 0; c < count; c += 1) {
       const cell = doc.createElement(tag);
       const align = aligns[c] ?? "";
       cell.className = align === "" ? "wx-srv-md-cell" : `wx-srv-md-cell wx-srv-md-align-${align}`;
-      appendInline(cell, cells[c] ?? "", ctx);
+      appendInline(cell, cells[c] ?? EMPTY_TEXT, ctx);
       tr.appendChild(cell);
     }
     if (count < head.length) {
@@ -555,8 +629,8 @@ function renderTable(container: HTMLElement, lines: string[], start: number, ctx
   const tbody = doc.createElement("tbody");
   let i = start + 2;
   while (i < lines.length) {
-    const line = lines[i] ?? "";
-    if (isBlank(line) || interruptsParagraph(line) || listMatch(line) !== null) break;
+    const line = lines[i] ?? EMPTY_TEXT;
+    if (isBlank(line.text) || interruptsParagraph(line.text) || listMatch(line.text) !== null) break;
     tbody.appendChild(makeRow(splitRow(line), "td"));
     i += 1;
   }
@@ -568,14 +642,14 @@ function renderTable(container: HTMLElement, lines: string[], start: number, ctx
 
 function renderList(
   container: HTMLElement,
-  lines: string[],
+  lines: SourceText[],
   start: number,
   quoteDepth: number,
   listDepth: number,
   ctx: BlockCtx,
 ): number {
   const doc = ctx.doc;
-  const first = listMatch(lines[start] ?? "");
+  const first = listMatch(lines[start]?.text ?? "");
   if (first === null) return start + 1;
   const base = first.indent;
   const list = doc.createElement(first.ordered ? "ol" : "ul");
@@ -589,17 +663,19 @@ function renderList(
 
   let i = start;
   while (i < lines.length) {
-    const m = listMatch(lines[i] ?? "");
+    const head = lines[i] ?? EMPTY_TEXT;
+    const m = listMatch(head.text);
     if (!isSibling(m)) break;
-    const itemLines: string[] = [m.content];
+    const itemLines = [head.slice(head.text.length - m.content.length)];
     let childStripIndent = m.contentIndent;
     i += 1;
     while (i < lines.length) {
-      const line = lines[i] ?? "";
+      const current = lines[i] ?? EMPTY_TEXT;
+      const line = current.text;
       if (isBlank(line)) {
         let j = i;
-        while (j < lines.length && isBlank(lines[j] ?? "")) j += 1;
-        const next = lines[j];
+        while (j < lines.length && isBlank(lines[j]?.text ?? "")) j += 1;
+        const next = lines[j]?.text;
         if (next !== undefined) {
           const nested = listMatch(next);
           if (nested !== null && nested.indent - base >= 2) {
@@ -607,7 +683,10 @@ function renderList(
           }
         }
         if (next !== undefined && indentWidth(next) >= childStripIndent) {
-          for (let k = i; k < j; k += 1) itemLines.push("");
+          for (let k = i; k < j; k += 1) {
+            const blank = lines[k] ?? EMPTY_TEXT;
+            itemLines.push(blank.slice(blank.text.length));
+          }
           i = j;
           continue;
         }
@@ -619,7 +698,7 @@ function renderList(
         childStripIndent = nested.indent;
       }
       if (indentWidth(line) >= childStripIndent) {
-        itemLines.push(stripIndent(line, childStripIndent));
+        itemLines.push(current.slice(indentEnd(line, childStripIndent)));
         i += 1;
         continue;
       }
@@ -627,7 +706,7 @@ function renderList(
         break;
       }
       if (interruptsParagraph(line)) break;
-      itemLines.push(line.trimStart());
+      itemLines.push(current.slice(line.length - line.trimStart().length));
       i += 1;
     }
     list.appendChild(renderItem(itemLines, quoteDepth, listDepth, ctx));
@@ -636,23 +715,23 @@ function renderList(
   return i;
 }
 
-function renderItem(itemLines: string[], quoteDepth: number, listDepth: number, ctx: BlockCtx): HTMLElement {
+function renderItem(itemLines: SourceText[], quoteDepth: number, listDepth: number, ctx: BlockCtx): HTMLElement {
   const doc = ctx.doc;
   const li = doc.createElement("li");
   li.className = "wx-srv-md-li";
-  const firstLine = itemLines[0] ?? "";
+  const firstLine = itemLines[0]?.text ?? "";
   if (interruptsParagraph(firstLine) || listMatch(firstLine) !== null || isTableStart(itemLines, 0)) {
     parseBlocks(li, itemLines, quoteDepth, listDepth + 1, ctx);
     return li;
   }
   let headEnd = 1;
   while (headEnd < itemLines.length) {
-    const line = itemLines[headEnd] ?? "";
+    const line = itemLines[headEnd]?.text ?? "";
     if (isBlank(line) || listMatch(line) !== null || interruptsParagraph(line)) break;
     headEnd += 1;
   }
-  let headText = itemLines.slice(0, headEnd).join("\n");
-  const task = /^\[([ xX])\][ \t]+(?=\S)/.exec(headText);
+  let headText = joinLines(itemLines.slice(0, headEnd));
+  const task = /^\[([ xX])\][ \t]+(?=\S)/.exec(headText.text);
   if (task !== null) {
     const box = doc.createElement("input");
     box.type = "checkbox";
@@ -671,20 +750,21 @@ function renderItem(itemLines: string[], quoteDepth: number, listDepth: number, 
 
 function parseBlocks(
   container: HTMLElement,
-  lines: string[],
+  lines: SourceText[],
   quoteDepth: number,
   listDepth: number,
   ctx: BlockCtx,
 ): void {
   const doc = ctx.doc;
   let i = 0;
-  let blankLines: string[] = [];
+  let blankLines: SourceText[] = [];
   let atStart = true;
   let lastParagraph = null as HTMLElement | null;
   while (i < lines.length) {
-    const line = lines[i] ?? "";
+    const current = lines[i] ?? EMPTY_TEXT;
+    const line = current.text;
     if (isBlank(line)) {
-      blankLines.push(line);
+      blankLines.push(current);
       i += 1;
       continue;
     }
@@ -701,10 +781,10 @@ function parseBlocks(
       const lang = fence[2] ?? "";
       const ch = marks.charAt(0);
       const closeRe = new RegExp(`^ {0,3}${ch === "`" ? "`" : "~"}{${String(marks.length)},}[ \\t]*$`);
-      const body: string[] = [];
+      const body: SourceText[] = [];
       i += 1;
-      while (i < lines.length && !closeRe.test(lines[i] ?? "")) {
-        body.push(lines[i] ?? "");
+      while (i < lines.length && !closeRe.test(lines[i]?.text ?? "")) {
+        body.push(lines[i] ?? EMPTY_TEXT);
         i += 1;
       }
       i += 1; // the closing fence (or past the end for an unclosed one)
@@ -712,7 +792,7 @@ function parseBlocks(
       pre.className = "wx-srv-md-code";
       const code = doc.createElement("code");
       if (lang !== "") code.dataset["lang"] = lang;
-      code.textContent = body.join("\n");
+      appendText(code, joinLines(body));
       pre.appendChild(code);
       container.appendChild(pre);
       continue;
@@ -723,8 +803,10 @@ function parseBlocks(
       const level = (heading[1] ?? "#").length;
       const h = doc.createElement(`h${String(Math.min(level + 3, 6))}` as "h4" | "h5" | "h6");
       h.className = `wx-srv-md-heading wx-srv-md-h${String(level)}`;
-      const text = (heading[2] ?? "").trimEnd().replace(/(?:^|[ \t])#+$/, "").trimEnd();
-      appendInline(h, text, ctx);
+      const content = heading[2] ?? "";
+      const text = content.trimEnd().replace(/(?:^|[ \t])#+$/, "").trimEnd();
+      const start = line.length - content.length;
+      appendInline(h, current.slice(start, start + text.length), ctx);
       container.appendChild(h);
       i += 1;
       continue;
@@ -739,13 +821,15 @@ function parseBlocks(
     }
 
     if (QUOTE_RE.test(line) && quoteDepth < MAX_QUOTE_DEPTH) {
-      const inner: string[] = [];
+      const inner: SourceText[] = [];
       while (i < lines.length) {
-        const q = lines[i] ?? "";
-        if (QUOTE_RE.test(q)) {
-          inner.push(q.replace(/^ {0,3}> ?/, ""));
-        } else if (!isBlank(q) && inner.length > 0 && !interruptsParagraph(q) && !isBlank(inner[inner.length - 1] ?? "")) {
-          inner.push(q); // lazy continuation
+        const quoted = lines[i] ?? EMPTY_TEXT;
+        const q = quoted.text;
+        const marker = /^ {0,3}> ?/.exec(q);
+        if (marker !== null) {
+          inner.push(quoted.slice(marker[0].length));
+        } else if (!isBlank(q) && inner.length > 0 && !interruptsParagraph(q) && !isBlank(inner.at(-1)?.text ?? "")) {
+          inner.push(quoted); // lazy continuation
         } else break;
         i += 1;
       }
@@ -767,48 +851,50 @@ function parseBlocks(
     }
 
     // Paragraph: runs until a blank line or a block that may interrupt it.
-    const para: string[] = [line];
+    const para = [current];
     i += 1;
     while (i < lines.length) {
-      const next = lines[i] ?? "";
+      const continuation = lines[i] ?? EMPTY_TEXT;
+      const next = continuation.text;
       if (isBlank(next)) break;
       if (interruptsParagraph(next) && !(listDepth >= MAX_LIST_DEPTH && listMatch(next) !== null)) {
         if (!(QUOTE_RE.test(next) && quoteDepth >= MAX_QUOTE_DEPTH)) break;
       }
-      para.push(next);
+      para.push(continuation);
       i += 1;
     }
     if (prevParagraph !== null) {
-      prevParagraph.appendChild(doc.createTextNode("\n" + pendingBlanks.map((b) => b + "\n").join("")));
-      appendInline(prevParagraph, para.join("\n"), ctx);
+      appendText(prevParagraph, joinLines([EMPTY_TEXT, ...pendingBlanks, EMPTY_TEXT]));
+      appendInline(prevParagraph, joinLines(para), ctx);
       lastParagraph = prevParagraph;
       continue;
     }
     const p = doc.createElement("p");
     p.className = "wx-srv-md-p";
     if (wasAtStart && pendingBlanks.length > 0) {
-      p.appendChild(doc.createTextNode(pendingBlanks.map((b) => b + "\n").join("")));
+      appendText(p, joinLines([...pendingBlanks, EMPTY_TEXT]));
     }
-    appendInline(p, para.join("\n"), ctx);
+    appendInline(p, joinLines(para), ctx);
     container.appendChild(p);
     lastParagraph = p;
   }
   if (blankLines.length > 0) {
     if (lastParagraph !== null) {
-      lastParagraph.appendChild(doc.createTextNode("\n" + blankLines.join("\n")));
+      appendText(lastParagraph, joinLines([EMPTY_TEXT, ...blankLines]));
     } else if (container.childNodes.length === 0) {
-      container.appendChild(doc.createTextNode(blankLines.join("\n")));
+      appendText(container, joinLines(blankLines));
     }
   }
 }
 
-/** Renders `source` as Markdown into `container` (appending). Never uses innerHTML. */
+/** Renders `source` as Markdown into `container` (appending).
+ * Enable `mapSource` for bubbles that support partial quotes. */
 export function renderServerMarkdownInto(
   container: HTMLElement,
   source: string,
   documentRef: Document = container.ownerDocument,
+  mapSource = false,
 ): void {
-  const text = source.replace(/\r\n?/g, "\n");
   const ctx: BlockCtx = { doc: documentRef };
-  parseBlocks(container, text.split("\n"), 0, 0, ctx);
+  parseBlocks(container, sourceLines(source, mapSource), 0, 0, ctx);
 }

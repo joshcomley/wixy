@@ -6,7 +6,7 @@
 // phone's own hold-and-drag selection works as well.
 
 import type { Message } from "./api/messages";
-import { coversWholeText, quoteRangeOf, sliceQuote, type QuoteRange } from "./quoteRange";
+import { quoteRangeOf, sliceQuote, type QuoteRange } from "./quoteRange";
 
 export const SELECTING_CLASS = "wx-srv-bubble-selecting";
 const TEXT_SELECTOR = ".wx-srv-bubble-text";
@@ -44,6 +44,7 @@ interface Selected {
   readonly message: Message;
   readonly quote: QuoteRange;
   readonly range: Range;
+  readonly whole: boolean;
 }
 
 export function mountQuoteSelect(deps: QuoteSelectDeps): QuoteSelect {
@@ -91,13 +92,17 @@ export function mountQuoteSelect(deps: QuoteSelectDeps): QuoteSelect {
     if (bubble === null || bubble !== bubbleOf(range.endContainer) || !root.contains(bubble)) return null;
     const message = deps.messageFor(Number(bubble.dataset["messageSeq"]));
     const container = bubble.querySelector(TEXT_SELECTOR);
-    if (message === undefined || message.text === null || container === null) return null;
-    const quote = quoteRangeOf(range, container, message.text);
-    return quote === null ? null : { message, quote, range };
+    if (message === undefined || message.text === null || container === null || !range.intersectsNode(container)) return null;
+    const words = range.cloneRange();
+    if (!container.contains(words.startContainer)) words.setStart(container, 0);
+    if (!container.contains(words.endContainer)) words.setEnd(container, container.childNodes.length);
+    const quote = quoteRangeOf(words, container, message.text);
+    const whole = words.toString().trim() === (container.textContent ?? "").trim();
+    return quote === null ? null : { message, quote, range: words, whole };
   }
 
   function partOnly(found: Selected): QuoteRange | null {
-    return coversWholeText(found.quote, found.message.text ?? "") ? null : found.quote;
+    return found.whole ? null : found.quote;
   }
 
   function refresh(): void {

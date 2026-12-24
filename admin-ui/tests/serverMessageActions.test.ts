@@ -404,11 +404,61 @@ describe("Server message action menu: opened by holding a message", () => {
     document.body.innerHTML = "";
   });
 
-  function touch(target: Element, type: string): void {
+  function touch(target: Element, type: string, pointerId = 1): void {
     const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 40, clientY: 60 });
     Object.defineProperty(event, "pointerType", { value: "touch" });
+    Object.defineProperty(event, "pointerId", { value: pointerId });
     target.dispatchEvent(event);
   }
+
+  it("keeps the action menu armed until the opening pointer ends", () => {
+    vi.useFakeTimers();
+    const { bubble, controller, onReply } = mount("hello");
+    const menu = bubble.querySelector<HTMLElement>(".wx-srv-message-actions")!;
+    touch(bubble, "pointerdown");
+    vi.advanceTimersByTime(500);
+    touch(document.body, "pointerup", 2);
+    expect(menu.classList.contains("wx-srv-message-actions-arming")).toBe(true);
+    menu.querySelector<HTMLButtonElement>(".wx-srv-message-action-reply")!.click();
+    expect(onReply).not.toHaveBeenCalled();
+    touch(bubble, "pointerup");
+    expect(menu.classList.contains("wx-srv-message-actions-arming")).toBe(false);
+    controller.teardown();
+  });
+
+  it("cancels a pending long press when the menu controller is closed", () => {
+    vi.useFakeTimers();
+    const { bubble, controller } = mount("hello");
+    const menu = bubble.querySelector<HTMLElement>(".wx-srv-message-actions")!;
+    touch(bubble, "pointerdown");
+    controller.close();
+    vi.advanceTimersByTime(500);
+    expect(menu.hidden).toBe(true);
+    expect(bubble.classList.contains("wx-srv-message-actions-open")).toBe(false);
+    controller.teardown();
+  });
+
+  it("repositions the action menu when only the visual viewport shrinks", () => {
+    const viewport = Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 0, width: 390, height: 600 });
+    const original = Object.getOwnPropertyDescriptor(window, "visualViewport");
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+    const { bubble, controller } = mount("hello");
+    try {
+      const menu = bubble.querySelector<HTMLElement>(".wx-srv-message-actions")!;
+      bubble.getBoundingClientRect = () => new DOMRect(10, 260, 300, 50);
+      menu.getBoundingClientRect = () => new DOMRect(0, 0, 280, 120);
+      bubble.querySelector<HTMLButtonElement>(".wx-srv-message-actions-trigger")!.click();
+      expect(menu.style.top).toBe("318px");
+
+      viewport.height = 350;
+      viewport.dispatchEvent(new Event("resize"));
+      expect(menu.style.top).toBe("132px");
+    } finally {
+      controller.teardown();
+      if (original === undefined) Reflect.deleteProperty(window, "visualViewport");
+      else Object.defineProperty(window, "visualViewport", original);
+    }
+  });
 
   it("cannot be pressed until the finger that opened it lifts, and lifting it leaves the menu open", () => {
     vi.useFakeTimers();

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "../../src/server/api/messages";
 import { isExcludedTapTarget } from "../../src/server/gestures";
+import { renderServerMarkdownInto } from "../../src/server/markdown";
 import { mountQuoteSelect } from "../../src/server/quoteSelect";
 
 const MESSAGE: Message = {
@@ -14,7 +15,8 @@ const MESSAGE: Message = {
   replyTo: null,
 };
 
-function mount() {
+function mount(source = MESSAGE.text ?? "") {
+  const message = { ...MESSAGE, text: source };
   const host = document.createElement("div");
   const root = document.createElement("div");
   const bubble = document.createElement("div");
@@ -22,7 +24,7 @@ function mount() {
   bubble.dataset["messageSeq"] = "7";
   const words = document.createElement("div");
   words.className = "wx-srv-bubble-text";
-  words.textContent = MESSAGE.text;
+  renderServerMarkdownInto(words, source, document, true);
   bubble.appendChild(words);
   root.appendChild(bubble);
   host.appendChild(root);
@@ -35,12 +37,12 @@ function mount() {
     host,
     win: window,
     document,
-    messageFor: (seq) => (seq === 7 ? MESSAGE : undefined),
+    messageFor: (seq) => (seq === 7 ? message : undefined),
     onReply,
     hold,
   });
   const bar = host.querySelector<HTMLElement>(".wx-srv-quote-select")!;
-  const text = words.firstChild as Text;
+  const text = words.querySelector("p")!.firstChild as Text;
   const pick = (from: number, to: number): void => {
     const range = document.createRange();
     range.setStart(text, from);
@@ -90,6 +92,19 @@ describe("replying to selected words", () => {
     expect(select.quoteIn(7)).toBeNull();
     bar.querySelector<HTMLButtonElement>(".wx-srv-quote-select-reply")!.click();
     expect(onReply).toHaveBeenCalledWith(MESSAGE, null);
+    select.teardown();
+  });
+
+  it("treats selecting all visible words in a formatted message as an ordinary reply", () => {
+    const { words, select, bar, onReply } = mount("**one two**");
+    const range = document.createRange();
+    range.selectNodeContents(words.querySelector("strong")!);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(select.quoteIn(7)).toBeNull();
+    bar.querySelector<HTMLButtonElement>(".wx-srv-quote-select-reply")!.click();
+    expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ text: "**one two**" }), null);
     select.teardown();
   });
 

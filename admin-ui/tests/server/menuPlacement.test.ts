@@ -19,6 +19,19 @@ function place(top: number, bottom: number, extra: Partial<MenuPlacementInput> =
 }
 
 describe("placeMenu", () => {
+  it("uses the room beside a tall narrow message without covering it or the press", () => {
+    const placement = placeMenu({
+      area: { left: 0, top: 48, right: 1024, bottom: 600 },
+      message: { left: 300, top: 55, right: 570, bottom: 593 },
+      press: { x: 400, y: 120 },
+      menu: { width: 280, height: 200 },
+      align: "left",
+    });
+    expect(placement.left + 280).toBeLessThan(300);
+    expect(placement.top).toBeGreaterThanOrEqual(56);
+    expect(placement.top + 200).toBeLessThanOrEqual(592);
+    expect(placement.maxHeight).toBeNull();
+  });
   it("goes under a message that has room below it", () => {
     expect(place(150, 190)).toMatchObject({ top: 198, maxHeight: null });
   });

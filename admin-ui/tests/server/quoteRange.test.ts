@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { renderServerMarkdownInto } from "../../src/server/markdown";
-import { coversWholeText, quoteRangeOf, sliceQuote } from "../../src/server/quoteRange";
+import { quoteRangeOf, sliceQuote } from "../../src/server/quoteRange";
 
 /** Renders `source`, selects the `nth` on-screen `words`, and returns the part of the source quoted. */
 function quoted(source: string, words: string, nth = 0): string | null {
   const container = document.createElement("div");
   document.body.replaceChildren(container);
-  renderServerMarkdownInto(container, source, document);
+  renderServerMarkdownInto(container, source, document, true);
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   const spots: { node: Node; offset: number }[] = [];
   let seen = "";
@@ -32,7 +32,7 @@ describe("quoteRangeOf", () => {
     expect(quoted("one two one two", "two", 1)).toBe("two");
     const source = "a cat, a dog";
     const container = document.createElement("div");
-    renderServerMarkdownInto(container, source, document);
+    renderServerMarkdownInto(container, source, document, true);
     const node = container.querySelector("p")!.firstChild!;
     const range = document.createRange();
     range.setStart(node, 7);
@@ -43,7 +43,7 @@ describe("quoteRangeOf", () => {
   it("counts in code points, as the server does", () => {
     const source = "🎉🎉 later";
     const container = document.createElement("div");
-    renderServerMarkdownInto(container, source, document);
+    renderServerMarkdownInto(container, source, document, true);
     const node = container.querySelector("p")!.firstChild!;
     const range = document.createRange();
     range.setStart(node, 5);
@@ -71,8 +71,13 @@ describe("quoteRangeOf", () => {
     expect(quoted("see [**the page**](https://a.example/a) a", " a", 0)).toBe("a");
   });
 
-  it("knows when the whole message was selected", () => {
-    expect(coversWholeText({ start: 0, end: 5 }, "hello ")).toBe(true);
-    expect(coversWholeText({ start: 0, end: 4 }, "hello")).toBe(false);
+  it("maps displayed text past hidden Markdown even when the hidden source repeats it", () => {
+    expect(quoted("see [page](https://a.example/ \"title) **word\") **word** tail", "word tail")).toBe("word** tail");
+    expect(quoted("> said\n> twice\n\n```hi\nhi there\n```", "hi there")).toBe("hi there");
+    expect(quoted("```hi\nhi\n```\nnext", "hinext")).toBe("hi\n```\nnext");
+    expect(quoted("- [x] x\n- next", "xnext")).toBe("x\n- next");
+    expect(quoted("a | b\n--- | ---\n`x\\|y` | later", "|y")).toBe("|y");
+    expect(quoted("a***b*** \\* a", "* a")).toBe("* a");
   });
+
 });

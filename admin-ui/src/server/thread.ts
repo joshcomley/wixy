@@ -233,6 +233,7 @@ export interface ServerThreadView {
 interface PendingEcho {
   readonly clientId: string;
   readonly text: string | null;
+  readonly hasAttachments: boolean;
   readonly sentAt: number;
   readonly replyTo: ReplyTo | null;
   /** The game chat this message was sent into (a would-you-rather round's anchor seq). */
@@ -244,6 +245,8 @@ interface PendingEcho {
  * exactly like the text and staged attachments. */
 interface PendingReplyTarget {
   readonly seq: number;
+  /** A wipe invalidates captured drafts even after the individual deleted-seq set is cleared. */
+  readonly generation: number;
   /** The part of its text being quoted, or null for all of it. */
   readonly range: QuoteRange | null;
   readonly quote: ReplyTo;
@@ -1413,6 +1416,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     for (let attempt = 0; ; attempt += 1) {
       const session = currentSession;
       if (session === null) return;
+      const requestGeneration = contentGeneration;
       let result: Awaited<ReturnType<typeof sendMessage>>;
       try {
         result = await sendMessage(session, {
@@ -1428,6 +1432,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         if (error instanceof ServerLockedError) hooks.lockNow("unauthorized");
         return;
       }
+      if (requestGeneration !== contentGeneration) return;
       if (result.ok) {
         if (send.cancelled) {
           // The person threw the note away while this was in flight: nobody should keep it.
@@ -2710,6 +2715,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   let scrollToOriginalGeneration = 0;
 
   function setPendingReply(target: PendingReplyTarget | null): void {
+    if (target !== null && (target.generation !== contentGeneration || deletedSeqs.has(target.seq))) return;
     const wasStuck = threadScroll.stuck;
     pendingReply = target;
     if (target === null) {
@@ -2735,7 +2741,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
 
   function startReply(target: Message, range: QuoteRange | null): void {
     quoteSelect.reset();
-    setPendingReply({ seq: target.seq, range, quote: replyToFromMessage(target, range) });
+    setPendingReply({ seq: target.seq, generation: contentGeneration, range, quote: replyToFromMessage(target, range) });
     composer.focus();
   }
 
@@ -2849,6 +2855,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       const sendSession = currentSession;
       if (sendSession === null) return;
       const attachmentId = pending.attachmentId;
+      let requestGeneration = contentGeneration;
       const post = (): ReturnType<typeof sendMessage> =>
         sendMessage(sendSession, {
           clientId: pending.clientId,
@@ -2859,7 +2866,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           // §(4): "Its retries keep it (same clientId)" — the reply target
           // captured when recording stopped, independent of whatever the
           // composer bar shows now.
-          ...(pending.replyTo !== null ? { replyToSeq: pending.replyTo.seq } : {}),
+          ...replySendFields(pending.replyTo),
           ...(pending.wyrSeq !== null ? { wyrSeq: pending.wyrSeq } : {}),
         });
       let result = await post();
@@ -2869,6 +2876,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         // person's own: keep it and send it to the main chat rather than throwing it away (a text
         // message in the same race is simply restored). Same clientId — nothing was stored.
         pending.wyrSeq = null;
+        requestGeneration = contentGeneration;
         result = await post();
       }
       if (!result.ok) {
@@ -2885,6 +2893,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       if (pendingVoiceNote !== pending) return;
       pendingVoiceNote = null;
       clearMicBanner();
+      if (requestGeneration !== contentGeneration) return;
       addConfirmed(result.message);
       renderThreadList();
       gameFloat.noteSent(result.message.wyrRef ?? null);
@@ -3663,7 +3672,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       if (message.text !== null && message.text !== "") {
         const textEl = documentRef.createElement("div");
         textEl.className = messageTextClass(message.text, message.attachments.length === 0);
-        renderServerMarkdownInto(textEl, message.text, documentRef);
+        renderServerMarkdownInto(textEl, message.text, documentRef, true);
         bubble.appendChild(textEl);
       }
 
@@ -3722,7 +3731,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     }
     if (echo.text !== null && echo.text !== "") {
       const textEl = documentRef.createElement("div");
-      textEl.className = messageTextClass(echo.text, true);
+      textEl.className = messageTextClass(echo.text, !echo.hasAttachments);
       renderServerMarkdownInto(textEl, echo.text, documentRef);
       bubble.appendChild(textEl);
     }
@@ -4567,6 +4576,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         const echo: PendingEcho = {
           clientId: ordClientId,
           text: text === "" ? null : text,
+          hasAttachments: otherStaged.some((attachment) => attachment.attachmentId !== null),
           sentAt: now(),
           replyTo: ordReplyTo?.quote ?? null,
           ...ordWyr,
@@ -4587,10 +4597,12 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
             ...ordWyr,
           });
           if (ordResult.ok) {
-            addConfirmed(ordResult.message);
             pendingEchoes = pendingEchoes.filter((e) => e.clientId !== ordClientId);
-            renderThreadList();
-            gameFloat.noteSent(ordResult.message.wyrRef ?? null);
+            if (requestGeneration === contentGeneration) {
+              addConfirmed(ordResult.message);
+              renderThreadList();
+              gameFloat.noteSent(ordResult.message.wyrRef ?? null);
+            }
             pendingVoCompanionClientId = null;
           } else {
             pendingEchoes = pendingEchoes.filter((e) => e.clientId !== ordClientId);
@@ -4755,6 +4767,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     const echo: PendingEcho = {
       clientId,
       text: text === "" ? null : text,
+      hasAttachments: draft.base.attachmentIds.length > 0,
       sentAt: now(),
       replyTo: draft.replyTo?.quote ?? null,
       ...wyr,

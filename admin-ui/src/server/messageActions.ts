@@ -479,6 +479,8 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
   }
 
   function close(): void {
+    endTouch();
+    bubbleLongPressed = false;
     menu.classList.remove("wx-srv-message-actions-picker-open");
     menu.hidden = true;
     confirmation.hidden = true;
@@ -489,10 +491,12 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     closeVariantsBar();
     detachOutsideListener();
     documentRef.defaultView?.removeEventListener("resize", place);
+    win.visualViewport?.removeEventListener("resize", place);
+    win.visualViewport?.removeEventListener("scroll", place);
     documentRef.removeEventListener("scroll", onScroll, true);
     trigger.setAttribute("aria-expanded", "false");
     bubble.classList.remove("wx-srv-message-actions-open");
-    disarm();
+    menu.classList.remove(ARMING_CLASS);
     releaseScroll?.();
     releaseScroll = null;
   }
@@ -515,14 +519,12 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     trigger.setAttribute("aria-expanded", "true");
     bubble.classList.add("wx-srv-message-actions-open");
     // The finger that opened the menu is still down: nothing in it may react until it lifts.
-    if (touching) {
-      menu.classList.add(ARMING_CLASS);
-      documentRef.addEventListener("pointerup", disarm, true);
-      documentRef.addEventListener("pointercancel", disarm, true);
-    }
+    if (touchPointer !== null) menu.classList.add(ARMING_CLASS);
     attachOutsideListener();
     place();
     documentRef.defaultView?.addEventListener("resize", place);
+    win.visualViewport?.addEventListener("resize", place);
+    win.visualViewport?.addEventListener("scroll", place);
     documentRef.addEventListener("scroll", onScroll, true);
   }
 
@@ -532,24 +534,19 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     place();
   }
 
-  function disarm(): void {
-    menu.classList.remove(ARMING_CLASS);
-    documentRef.removeEventListener("pointerup", disarm, true);
-    documentRef.removeEventListener("pointercancel", disarm, true);
-  }
-
   /** Puts the menu beside the message (menuPlacement.ts). It is `position: fixed`, so neither
    * opening it nor swapping its contents moves or scrolls the chat. */
   function place(): void {
     if (menu.hidden || !fullPicker.hidden) return;
+    const view = win.visualViewport ?? null;
     menu.classList.remove(SCROLLING_CLASS);
     menu.style.maxHeight = "";
+    menu.style.maxWidth = view === null ? "" : `${Math.max(0, view.width - 16)}px`;
     menu.style.left = "0px";
     menu.style.top = "0px";
     // Measured at 0,0: an ancestor that anchors fixed children shows up as an offset here.
     const origin = menu.getBoundingClientRect();
     const seen = bubble.closest(".wx-srv-thread")?.getBoundingClientRect();
-    const view = win.visualViewport ?? null;
     const viewTop = view?.offsetTop ?? 0;
     const viewLeft = view?.offsetLeft ?? 0;
     const area: Box = {
@@ -700,6 +697,7 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
 
   function onOutsideEvent(event: Event): void {
     if (menu.hidden && fullPicker.hidden && backdrop.hidden) return;
+    if (menu.classList.contains(ARMING_CLASS)) return;
     if (Date.now() - justOpenedTime < 200) return;
     // The click some browsers send when the finger that opened the menu lifts.
     if (event.type === "click" && bubbleLongPressed) return;
@@ -759,7 +757,7 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
   let pressStart: { readonly x: number; readonly y: number } | null = null;
   let bubbleLongPressed = false;
   /** A finger is on the message right now. */
-  let touching = false;
+  let touchPointer: number | null = null;
 
   function clearPress(): void {
     if (pressTimer !== null) win.clearTimeout(pressTimer);
@@ -767,8 +765,10 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     pressStart = null;
   }
   const onPointerDown = (event: PointerEvent): void => {
-    touching = event.pointerType === "touch";
-    if (!touching || bubble.classList.contains(SELECTING_CLASS)) return;
+    if (event.pointerType !== "touch" || touchPointer !== null || bubble.classList.contains(SELECTING_CLASS)) return;
+    touchPointer = event.pointerId;
+    documentRef.addEventListener("pointerup", onPointerEnd, true);
+    documentRef.addEventListener("pointercancel", onPointerEnd, true);
     const target = event.target;
     if (target instanceof Element && target.closest("button, a, audio, video")) return;
     clearPress();
@@ -782,36 +782,43 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     }, LONG_PRESS_MS);
   };
   const onPointerMove = (event: PointerEvent): void => {
-    if (pressStart === null) return;
+    if (pressStart === null || event.pointerId !== touchPointer) return;
     if (Math.hypot(event.clientX - pressStart.x, event.clientY - pressStart.y) > LONG_PRESS_MOVE_PX) {
       clearPress();
     }
   };
-  const onPointerCancel = (): void => {
-    touching = false;
+  function endTouch(): void {
+    touchPointer = null;
     clearPress();
-  };
-  const onPointerUp = (): void => {
-    touching = false;
-    clearPress();
-    if (bubbleLongPressed) {
+    documentRef.removeEventListener("pointerup", onPointerEnd, true);
+    documentRef.removeEventListener("pointercancel", onPointerEnd, true);
+  }
+  function onPointerEnd(event: PointerEvent): void {
+    if (event.pointerId !== touchPointer) return;
+    endTouch();
+    menu.classList.remove(ARMING_CLASS);
+    if (event.type === "pointercancel") {
+      bubbleLongPressed = false;
+    } else if (bubbleLongPressed) {
       win.setTimeout(() => {
         bubbleLongPressed = false;
       }, 100);
     }
-  };
+  }
 
   bubble.addEventListener("pointerdown", onPointerDown);
   bubble.addEventListener("pointermove", onPointerMove);
-  bubble.addEventListener("pointerup", onPointerUp);
-  bubble.addEventListener("pointercancel", onPointerCancel);
 
   const onBubbleClick = (event: MouseEvent): void => {
+    const inMenu = event.target instanceof Node && menu.contains(event.target);
+    if (menu.classList.contains(ARMING_CLASS)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (bubbleLongPressed) {
       bubbleLongPressed = false;
-      if (event.target instanceof Element && event.target.closest(".wx-srv-message-actions")) {
-        return;
-      }
+      if (inMenu) return;
       event.preventDefault();
       event.stopPropagation();
     }
@@ -842,14 +849,9 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     },
     teardown(): void {
       close();
-      clearPress();
-      detachOutsideListener();
-      closeVariantsBar();
       bubble.removeEventListener("contextmenu", onContextMenu);
       bubble.removeEventListener("pointerdown", onPointerDown);
       bubble.removeEventListener("pointermove", onPointerMove);
-      bubble.removeEventListener("pointerup", onPointerUp);
-      bubble.removeEventListener("pointercancel", onPointerCancel);
       bubble.removeEventListener("click", onBubbleClick, true);
     },
   };

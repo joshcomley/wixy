@@ -1231,8 +1231,9 @@ and `test_livechat_fry_gif.py`.
 
 **The menu never moves the chat.** `messageActions.ts` opens it by the dots, a right-click or a 500 ms
 hold. It is `position: fixed` and `menuPlacement.ts` (`placeMenu`, pure) puts it below the message, or
-above when there is no room below: never over the message, never above the chat's header (the lock
-button stays reachable), and, for a message that fills the screen, never over the spot that was pressed.
+above when there is no room below, or to the side of a tall message when the menu fits there.
+It stays below the chat's header so the lock button remains reachable. For a message that fills the
+screen, the menu stays clear of the spot that was pressed.
 Too little room makes it scroll inside itself. While it is open the thread is held
 (`threadScroll.hold()`), the message is ringed and the others are dimmed (`:has()` in `chat.css`), and
 it takes no presses until the finger that opened it lifts (`wx-srv-message-actions-arming`). It is
@@ -1242,9 +1243,9 @@ placed again when its contents change, on a resize and on a scroll. Never call `
 bar (Reply, Copy). On a touch screen the bubbles are `user-select: none` (holding opens the menu), so the
 menu's "Select text" enables one message at a time: tap a word, tap another to extend to it, or hold and
 drag as usual. Its text is `data-srv-gesture-exempt` meanwhile, or two quick taps would lock the chat.
-The menu's Reply uses the same selection and then reads "Reply to selection". Selecting everything is an
-ordinary reply. `quoteRange.ts` turns the selection into positions in the message's raw text by matching
-the rendered text nodes back to the Markdown source in order; only those positions are sent
+The menu's Reply uses the same selection and then reads "Reply to selection". Selecting all the visible
+words is an ordinary reply. The Markdown renderer tracks the source positions of selectable text nodes.
+`quoteRange.ts` converts those positions to code points for the API. Only those positions are sent
 (`replyQuote`, Inv 51).
 
 **Emoji on their own.** `emojiOnly.ts`: one emoji is drawn at 3rem, two or three at 2rem; with any other

@@ -2974,6 +2974,28 @@ describe("reply to a message (round 2 ruling item 10)", () => {
     view.teardown();
   });
 
+  it("keeps emoji beside an attachment at normal size while the message sends", async () => {
+    getHistory.mockResolvedValue(emptyHistory());
+    uploadServerAttachment.mockResolvedValue({
+      id: "photo-id", kind: "photo", status: "processing", width: null, height: null,
+      durationS: null, peaks: null, urls: {},
+    } satisfies UploadAttachment);
+    sendMessage.mockReturnValue(new Promise<SendMessageResult>(() => {}));
+    const view = mountServerThread({ identity: fakeIdentity("Josh"), hooks: fakeHooks(), win: fakeWindow(), onSettings: vi.fn() });
+    await view.attach(SESSION);
+    const photo = new File(["photo"], "photo.jpg", { type: "image/jpeg" });
+    const input = view.element.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [photo] });
+    input.dispatchEvent(new Event("change"));
+    await flush();
+    view.element.querySelector("textarea")!.value = "❤️";
+    view.element.querySelector<HTMLButtonElement>(".wx-chat-send-button")!.click();
+
+    expect(sendMessage).toHaveBeenCalledWith(SESSION, expect.objectContaining({ attachmentIds: ["photo-id"] }));
+    expect(view.element.querySelector(".wx-srv-echo .wx-srv-bubble-text")?.className).toBe("wx-srv-bubble-text");
+    view.teardown();
+  });
+
   it("shows 'You' in the reply bar when replying to the viewer's own message", async () => {
     const target = fakeMessage({ seq: 1, sender: "Josh", text: "my own message" });
     getHistory.mockResolvedValue(emptyHistory({ messages: [target], cursor: 1 }));
@@ -3536,6 +3558,37 @@ describe("reply to a message (round 2 ruling item 10)", () => {
       expect(view.element.querySelector<HTMLElement>(".wx-srv-reply-bar")?.hidden).toBe(true);
       view.teardown();
     });
+
+    it("a failed send after a wipe does not restore the partial quote", async () => {
+      const target = fakeMessage({ seq: 1, sender: "Purdy", text: "private words" });
+      getHistory.mockResolvedValue(emptyHistory({ messages: [target], cursor: 1 }));
+      let resolveSend!: (result: SendMessageResult) => void;
+      sendMessage.mockReturnValue(new Promise<SendMessageResult>((resolve) => { resolveSend = resolve; }));
+      const view = mountServerThread({ identity: fakeIdentity("Josh"), hooks: fakeHooks(), win: fakeWindow(), onSettings: vi.fn() });
+      document.body.appendChild(view.element);
+      await view.attach(SESSION);
+      const text = view.element.querySelector(".wx-srv-bubble-text p")!.firstChild!;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 7);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+      view.element.querySelector<HTMLButtonElement>(".wx-srv-message-actions-trigger")!.click();
+      view.element.querySelector<HTMLButtonElement>(".wx-srv-message-action-reply")!.click();
+      expect(view.element.querySelector(".wx-srv-reply-bar .wx-srv-quote-text")?.textContent).toBe("private");
+      const textarea = view.element.querySelector("textarea")!;
+      textarea.value = "my own words";
+      view.element.querySelector<HTMLButtonElement>(".wx-chat-send-button")!.click();
+
+      view.handleStreamEvent({ type: "wiped" } as ServerStreamEvent);
+      resolveSend({ ok: false, kind: "unavailable" });
+      await flush();
+      expect(textarea.value).toBe("my own words");
+      expect(view.element.querySelector<HTMLElement>(".wx-srv-reply-bar")?.hidden).toBe(true);
+      expect(view.element.querySelector(".wx-srv-reply-bar-quote")?.textContent).toBe("");
+      view.teardown();
+      view.element.remove();
+    });
   });
 
   it("a stopped voice note captures the reply target and clears the bar", async () => {
@@ -3564,6 +3617,83 @@ describe("reply to a message (round 2 ruling item 10)", () => {
     const [, sent] = sendMessage.mock.calls[0] as [ServerSession, { replyToSeq?: number }];
     expect(sent.replyToSeq).toBe(1);
     view.teardown();
+  });
+
+  it("sends the partial quote with a recorded voice reply", async () => {
+    const target = fakeMessage({ seq: 1, sender: "Purdy", text: "quote just this" });
+    getHistory.mockResolvedValue(emptyHistory({ messages: [target], cursor: 1 }));
+    uploadServerAttachment.mockResolvedValue({
+      id: "voice-id", kind: "voice", status: "processing", width: null, height: null,
+      durationS: 2, peaks: null, urls: {},
+    } satisfies UploadAttachment);
+    sendMessage.mockResolvedValue({ ok: true, message: fakeMessage({ seq: 2, text: null }) });
+    const view = mountServerThread({ identity: fakeIdentity("Josh"), hooks: fakeHooks(), win: fakeWindow(), onSettings: vi.fn() });
+    document.body.appendChild(view.element);
+    await view.attach(SESSION);
+    const range = document.createRange();
+    const text = view.element.querySelector(".wx-srv-bubble-text p")!.firstChild!;
+    range.setStart(text, 6);
+    range.setEnd(text, 10);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-message-actions-trigger")!.click();
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-message-action-reply")!.click();
+    expect(view.element.querySelector(".wx-srv-reply-bar .wx-srv-quote-text")?.textContent).toBe("just");
+    const record = view.element.querySelector<HTMLButtonElement>(".wx-srv-record-button")!;
+    record.click();
+    await flush();
+    record.click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledWith(
+      SESSION,
+      expect.objectContaining({ replyToSeq: 1, replyQuote: { start: 6, end: 10 } }),
+    );
+    view.teardown();
+    view.element.remove();
+  });
+
+  it("drops a delayed voice reply response after a wipe", async () => {
+    const target = fakeMessage({ seq: 1, sender: "Purdy", text: "private words" });
+    getHistory.mockResolvedValue(emptyHistory({ messages: [target], cursor: 1 }));
+    uploadServerAttachment.mockResolvedValue({
+      id: "voice-id", kind: "voice", status: "processing", width: null, height: null,
+      durationS: 2, peaks: null, urls: {},
+    } satisfies UploadAttachment);
+    let resolveSend!: (result: SendMessageResult) => void;
+    sendMessage.mockReturnValue(new Promise<SendMessageResult>((resolve) => { resolveSend = resolve; }));
+    const view = mountServerThread({ identity: fakeIdentity("Josh"), hooks: fakeHooks(), win: fakeWindow(), onSettings: vi.fn() });
+    document.body.appendChild(view.element);
+    await view.attach(SESSION);
+    const text = view.element.querySelector(".wx-srv-bubble-text p")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 7);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-message-actions-trigger")!.click();
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-message-action-reply")!.click();
+    const record = view.element.querySelector<HTMLButtonElement>(".wx-srv-record-button")!;
+    record.click();
+    await flush();
+    record.click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledWith(
+      SESSION,
+      expect.objectContaining({ replyToSeq: 1, replyQuote: { start: 0, end: 7 } }),
+    );
+
+    view.handleStreamEvent({ type: "wiped" } as ServerStreamEvent);
+    resolveSend({
+      ok: true,
+      message: fakeMessage({
+        seq: 2, text: null, replyTo: { ...replyToOf(target), partial: true, text: "private" },
+      }),
+    });
+    await flush();
+    expect(view.element.querySelector('[data-message-seq="2"]')).toBeNull();
+    expect(view.element.querySelector(".wx-srv-quote")).toBeNull();
+    view.teardown();
+    view.element.remove();
   });
 
   it("renders view-once recipient placeholder card with 'Tap to view' button carrying gesture boundary", async () => {
