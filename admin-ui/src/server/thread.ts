@@ -40,7 +40,7 @@ import {
   type TranscribeAnswer,
 } from "./api/messages";
 import { mountTeasePreview, type TeasePreviewHandle } from "./teasePreview";
-import { createGiftController } from "./gift";
+import { createGiftController, isGift } from "./gift";
 import { createGoodnightController, type GoodnightController } from "./goodnight";
 import { mountViewOnceViewer, type ViewOnceViewerHandle } from "./viewOnceViewer";
 import {
@@ -679,6 +679,9 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   element.insertBefore(drawingLayer.toolbar, threadWrap);
   const lightbox: Lightbox = mountLightbox();
   let currentSession: ServerSession | null = null;
+  let refreshEpoch = 0;
+  let refreshSucceeded = false;
+  let historyRefresh: Promise<number | null> | null = null;
   // A silent token renewal keeps this visit alive. A lock ends it.
   let detachEpoch = 0;
   const gift = createGiftController(
@@ -4797,6 +4800,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     goToLatest();
     renderThreadList();
 
+    const sendRefresh = refreshEpoch;
+    const sentDuringRefresh = historyRefresh !== null;
     sendMessage(session, {
       clientId,
       sender: identity.getName() ?? "",
@@ -4806,9 +4811,21 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       ...replySendFields(draft.replyTo),
       ...wyr,
     })
-      .then((result) => {
+      .then(async (result) => {
+        let confirmed = result.ok ? result.message : null;
+        const crossedRefresh = sentDuringRefresh || sendRefresh !== refreshEpoch || session !== currentSession;
+        if (confirmed && crossedRefresh && isGift(confirmed)) {
+          // Check again if another renewal started while the lookup was resolving.
+          const seq = confirmed.seq;
+          let checked: number;
+          do {
+            checked = refreshEpoch;
+            confirmed = await confirmGiftAfterRefresh(seq, requestGeneration, checked);
+          } while (checked !== refreshEpoch && sendEpoch === detachEpoch && requestGeneration === contentGeneration);
+          if (sendEpoch !== detachEpoch) confirmed = null;
+        }
         composer.setBusy(false);
-        if (requestGeneration !== contentGeneration) {
+        if (requestGeneration !== contentGeneration || (result.ok && !confirmed)) {
           if (pendingClientId === clientId) pendingClientId = null;
           pendingEchoes = pendingEchoes.filter((e) => e.clientId !== clientId);
           renderThreadList(false);
@@ -4817,19 +4834,20 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           return;
         }
         if (result.ok) {
+          const message = confirmed!;
           pendingClientId = null;
           discardServerDraft(draft);
-          addConfirmed(result.message);
+          addConfirmed(message);
           renderThreadList();
-          gameFloat.noteSent(result.message.wyrRef ?? null);
-          if (!result.replayed && sendEpoch === detachEpoch && !deletedSeqs.has(result.message.seq)) {
-            gift.noteMessage(result.message);
+          gameFloat.noteSent(message.wyrRef ?? null);
+          if (!result.replayed && sendEpoch === detachEpoch && !deletedSeqs.has(message.seq)) {
+            gift.noteMessage(message);
           }
           // Her own good night plays the scene on her screen as she sends it.
           goodnight.noteMessage({
-            sender: result.message.sender,
-            text: result.message.text,
-            createdAt: result.message.createdAt,
+            sender: message.sender,
+            text: message.text,
+            createdAt: message.createdAt,
           });
           return;
         }
@@ -4853,7 +4871,53 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
 
   // -- attach / detach / stream events -----------------------------------------
 
+  function forgetMissingAnchor(seq: number): void {
+    deletedSeqs.add(seq);
+    confirmedBySeq.delete(seq);
+    gift.close(seq);
+    removeQuotesTargeting(seq);
+  }
+
+  async function confirmGiftAfterRefresh(seq: number, generation: number, epoch: number): Promise<Message | null> {
+    // A newer gift might already be on an earlier page of this refresh. Let the
+    // entire snapshot settle before deciding which gift can open.
+    const session = currentSession;
+    const current = () => session === currentSession && epoch === refreshEpoch && generation === contentGeneration;
+    if (!session || !current() || deletedSeqs.has(seq)) return null;
+    if (historyRefresh) await historyRefresh.catch(() => null);
+    if (!current() || !refreshSucceeded || deletedSeqs.has(seq)) return null;
+    const held = confirmedBySeq.get(seq);
+    if (held) return held;
+
+    // A missing send could have committed after the snapshot, or been deleted
+    // before it. Use the current row, including its freshly resolved reply.
+    try {
+      const page = await getHistory(session, { around: seq, limit: 1 });
+      if (!current() || deletedSeqs.has(seq)) return null;
+      const message = page.messages.find((row) => row.seq === seq);
+      if (message) return message;
+      forgetMissingAnchor(seq);
+    } catch (error) {
+      if (current() && error instanceof ServerLockedError) hooks.lockNow("unauthorized");
+    }
+    return null;
+  }
+
   async function attach(session: ServerSession): Promise<number | null> {
+    const epoch = ++refreshEpoch;
+    refreshSucceeded = false;
+    const refresh = refreshHistory(session, epoch);
+    historyRefresh = refresh;
+    try {
+      const cursor = await refresh;
+      if (epoch === refreshEpoch) refreshSucceeded = cursor !== null;
+      return cursor;
+    } finally {
+      if (historyRefresh === refresh) historyRefresh = null;
+    }
+  }
+
+  async function refreshHistory(session: ServerSession, epoch: number): Promise<number | null> {
     // Renewal replaces request ownership without hiding an already available control.
     stopTranscriptionProbe(false);
     const availabilityOwner = transcriptionOwner;
@@ -4890,7 +4954,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           session,
           before === undefined ? { limit: HISTORY_PAGE_SIZE } : { before, limit: HISTORY_PAGE_SIZE },
         );
-        if (requestGeneration !== contentGeneration) return null;
+        if (epoch !== refreshEpoch || session !== currentSession || requestGeneration !== contentGeneration) return null;
         if (cursor === null) {
           cursor = page.cursor;
           if (currentSession === session) mutual.receive(page.pendingMutual ?? null);
@@ -4929,20 +4993,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
             deletedSeqs.add(seq);
             confirmedBySeq.delete(seq);
             gift.close(seq);
+            if (pendingReply?.seq === seq) setPendingReply(null);
           }
-        }
-        // Audit F3: a pending (not-yet-sent) reply's target is chosen from an
-        // already-loaded, already-rendered bubble, so it was necessarily in
-        // `retainedSeqsAtAttach`. The live stream's `message_deleted` handler
-        // normally cancels a pending reply whose target is deleted, but that
-        // event is never delivered across a lock (the stream resumes from a
-        // FRESH cursor on reattach) — so re-check the same way here.
-        if (
-          pendingReply !== null &&
-          retainedSeqsAtAttach.has(pendingReply.seq) &&
-          !refreshedMessages.has(pendingReply.seq)
-        ) {
-          setPendingReply(null);
         }
       }
       // Leaving a detached view can drop a reply target or an open gift outside the
@@ -4950,10 +5002,9 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       for (const target of new Set([pendingReply?.seq, gift.activeSeq])) {
         if (target === undefined || retainedSeqsAtAttach.has(target) || refreshedMessages.has(target)) continue;
         const page = await getHistory(session, { around: target, limit: 1 });
-        if (requestGeneration !== contentGeneration) return null;
+        if (epoch !== refreshEpoch || session !== currentSession || requestGeneration !== contentGeneration) return null;
         if (!page.messages.some((message) => message.seq === target)) {
-          if (pendingReply?.seq === target) setPendingReply(null);
-          gift.close(target);
+          forgetMissingAnchor(target);
         }
       }
       for (const message of refreshedMessages.values()) addConfirmed(message);
@@ -4966,7 +5017,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       void refreshUnsentVoiceNotes(session);
       return cursor;
     } catch (error) {
-      if (requestGeneration !== contentGeneration) return null;
+      if (epoch !== refreshEpoch || session !== currentSession || requestGeneration !== contentGeneration) return null;
       if (error instanceof ServerLockedError) throw error;
       historyErrorText.textContent =
         error instanceof Error ? error.message : "Couldn't load messages.";

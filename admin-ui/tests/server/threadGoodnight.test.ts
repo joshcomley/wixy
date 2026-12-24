@@ -412,14 +412,51 @@ describe("Cupcake's gift", () => {
 
   it("gift lifecycle accepts a new send confirmed across silent renewal", async () => {
     await mount();
+    const { confirm, sent } = pendingGift();
+    await view.attach({ ...SESSION, token: "renewed" });
+    // The send committed after the history snapshot and is still on the server.
+    getHistory.mockResolvedValueOnce(page([sent]));
+    confirm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gift()?.querySelector("#prompt")?.textContent).toContain("Waiting for Bubble");
+  });
+
+  function pendingGift() {
     let confirm!: (result: { ok: true; message: Message }) => void;
     sendMessage.mockReturnValue(new Promise((resolve) => { confirm = resolve; }));
     view.element.querySelector<HTMLTextAreaElement>("textarea")!.value = "giftygifty";
     view.element.querySelector<HTMLButtonElement>(".wx-chat-send-button")!.click();
-    await view.attach({ ...SESSION, token: "renewed" });
-    confirm({ ok: true, message: message(50, "giftygifty", "Cupcake") });
-    await flush();
-    expect(gift()?.querySelector("#prompt")?.textContent).toContain("Waiting for Bubble");
+    const sent = { ...message(50, "giftygifty", "Cupcake"), clientId: sendMessage.mock.calls[0]![1].clientId };
+    return { sent, confirm: () => confirm({ ok: true, message: sent }) };
+  }
+
+  it("gift renewal rejects a late confirmation for a gift deleted before its first history read", async () => {
+    await mount();
+    const { confirm } = pendingGift();
+    const renewed = { ...SESSION, token: "renewed" };
+    await view.attach(renewed);
+    confirm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getHistory).toHaveBeenLastCalledWith(renewed, { around: 50, limit: 1 });
+    expect(view.element.querySelector(".wx-srv-gift-button")).toBeNull();
+    expect(gift()).toBeUndefined();
+  });
+
+  it("gift renewal cannot launch an older confirmation while paging back through history", async () => {
+    await mount([message(1, "Oldest")]);
+    const { confirm, sent } = pendingGift();
+    let finish!: (result: HistoryPage) => void;
+    getHistory.mockResolvedValueOnce({ ...page([message(51, "giftygifty", "Cupcake")]), hasMore: true });
+    getHistory.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const renewal = view.attach({ ...SESSION, token: "renewed" });
+    await vi.advanceTimersByTimeAsync(0);
+    confirm();
+    await vi.advanceTimersByTimeAsync(0);
+    finish(page([message(1, "Oldest"), sent]));
+    await renewal;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gift()).toBeUndefined();
+    expect(view.element.querySelectorAll(".wx-srv-gift-button")).toHaveLength(2);
   });
 
   it("gift renewal cannot resurrect a deleted gift when its original send resolves late", async () => {
@@ -435,7 +472,7 @@ describe("Cupcake's gift", () => {
     await view.attach({ ...SESSION, token: "renewed-again" });
     expect(gift()).toBeUndefined();
     confirm({ ok: true, message: sent });
-    await sendMessage.mock.results[0]!.value;
+    await vi.advanceTimersByTimeAsync(0);
     expect(view.element.querySelector(".wx-srv-gift-button")).toBeNull();
     expect(gift()).toBeUndefined();
   });
@@ -456,32 +493,98 @@ describe("Cupcake's gift", () => {
       if (previous) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previous);
       else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
     }
+    view.element.querySelector<HTMLElement>(".wx-srv-message-actions-trigger")!.click();
+    view.element.querySelector<HTMLElement>(".wx-srv-message-action-reply")!.click();
     view.element.querySelector<HTMLElement>(".wx-srv-gift-button")!.click();
     const opened = gift();
     expect(opened).toBeTruthy();
+    expect(view.element.querySelector<HTMLElement>(".wx-srv-reply-bar")!.hidden).toBe(false);
+    getHistory.mockClear();
     getHistory.mockResolvedValueOnce(page([reply])).mockResolvedValueOnce(page([message(4, "giftygifty", "Cupcake")]));
     await view.attach({ ...SESSION, token: "renewed" });
     expect(gift()).toBe(opened);
+    expect(getHistory).toHaveBeenCalledTimes(2);
+    expect(view.element.querySelector<HTMLElement>(".wx-srv-reply-bar")!.hidden).toBe(false);
     getHistory.mockResolvedValue(page([message(100, "Look")]));
     await view.attach({ ...SESSION, token: "renewed-again" });
     expect(gift()).toBeUndefined();
+    expect(view.element.querySelector<HTMLElement>(".wx-srv-reply-bar")!.hidden).toBe(true);
+    // A reply read before deletion can still arrive after renewal.
+    view.handleStreamEvent({ type: "message_updated", message: reply });
+    expect(view.element.querySelector(".wx-srv-quote")).toBeNull();
   });
 
   it.each([false, true])("gift renewal accepts a confirmation only for the newest gift (newer present: %s)", async (newer) => {
     await mount();
-    let confirm!: (result: { ok: true; message: Message }) => void;
-    sendMessage.mockReturnValue(new Promise((resolve) => { confirm = resolve; }));
-    view.element.querySelector<HTMLTextAreaElement>("textarea")!.value = "giftygifty";
-    view.element.querySelector<HTMLButtonElement>(".wx-chat-send-button")!.click();
-    const sent = { ...message(50, "giftygifty", "Cupcake"), clientId: sendMessage.mock.calls[0]![1].clientId };
+    const { confirm, sent } = pendingGift();
     const history = newer ? [sent, message(51, "giftygifty", "Cupcake")] : [sent];
     getHistory.mockResolvedValue(page(history));
     await view.attach({ ...SESSION, token: "renewed" });
-    confirm({ ok: true, message: sent });
-    await sendMessage.mock.results[0]!.value;
+    confirm();
+    // The send handler may itself await the renewal check after the POST settles.
+    await vi.advanceTimersByTimeAsync(0);
     expect(view.element.querySelectorAll(".wx-srv-gift-button")).toHaveLength(history.length);
     if (newer) expect(gift()).toBeUndefined();
     else expect(gift()?.querySelector("#prompt")?.textContent).toContain("Waiting for Bubble");
+  });
+
+  it("gift renewal ignores a superseded page that still contains a deleted gift", async () => {
+    await mount();
+    const { confirm, sent } = pendingGift();
+    let finish!: (result: HistoryPage) => void;
+    getHistory.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const stale = view.attach({ ...SESSION, token: "older" });
+    await view.attach({ ...SESSION, token: "current" });
+    finish(page([sent]));
+    await stale;
+    confirm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.element.querySelector(".wx-srv-gift-button")).toBeNull();
+    expect(gift()).toBeUndefined();
+  });
+
+  it("gift renewal defers a send if history fails and recovers it without auto-opening", async () => {
+    await mount();
+    const { confirm, sent } = pendingGift();
+    getHistory.mockRejectedValueOnce(new Error("offline"));
+    const renewal = view.attach({ ...SESSION, token: "renewed" });
+    confirm();
+    await renewal;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.element.querySelector(".wx-srv-gift-button")).toBeNull();
+    expect(gift()).toBeUndefined();
+    getHistory.mockResolvedValueOnce(page([sent]));
+    await view.attach({ ...SESSION, token: "next" });
+    expect(view.element.querySelector(".wx-srv-gift-button")).toBeTruthy();
+    expect(gift()).toBeUndefined();
+  });
+
+  it("gift renewal leaves a failed lookup to recover through live delivery", async () => {
+    await mount();
+    const { confirm, sent } = pendingGift();
+    await view.attach({ ...SESSION, token: "renewed" });
+    getHistory.mockRejectedValueOnce(new Error("temporarily offline"));
+    confirm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.element.querySelector(".wx-srv-echo")).toBeNull();
+    expect(view.element.querySelector(".wx-srv-gift-button")).toBeNull();
+    expect(gift()).toBeUndefined();
+    view.handleStreamEvent({ type: "message", message: sent });
+    expect(gift()).toBeTruthy();
+  });
+
+  it("gift renewal never replaces refreshed reply text with a stale send snapshot", async () => {
+    await mount();
+    const { confirm, sent } = pendingGift();
+    const fresh = { ...sent };
+    // The reply target was deleted before history was fetched.
+    Object.assign(sent, { replyTo: { seq: 2, sender: "Bubble", text: "gone", truncated: false, media: null } });
+    getHistory.mockResolvedValueOnce(page([fresh]));
+    await view.attach({ ...SESSION, token: "current" });
+    confirm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gift()).toBeTruthy();
+    expect(view.element.querySelector(".wx-srv-quote")).toBeNull();
   });
 
   it("only accepts id-less live cues with safe positive integers", () => {
