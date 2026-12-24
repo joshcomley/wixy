@@ -2131,8 +2131,10 @@ is untouched. `server/mutualReveal.ts` keeps one open pair above the composer.
 `server/mutualView.ts` draws the same ink bar for every sealed answer and scrubs
 both away on a live result, respecting reduced motion. History opens directly.
 
-- `POST /mutual` starts a pair with a null seq and a trimmed printable answer
-  of 1–200 characters. Send the open seq and an answer to join, or the open
+- `POST /mutual` starts a pair with a null seq and a trimmed text answer
+  of 1–200 Unicode code points, including joined emoji and internal spaces.
+  ASCII control characters and unpaired surrogates are rejected. Send the
+  open seq and an answer to join, or the open
   seq and null answer to tap Reveal. Use the original name, browser device ID
   and authenticated email for each seat. The two names and device IDs must
   differ. As in Cookout, shared sign-ins rely on the participants being honest.
@@ -2148,7 +2150,8 @@ both away on a live result, respecting reduced motion. History opens directly.
   The completing transaction moves the pair to a new message at the tail,
   deletes the placeholder and emits its deletion followed by the result.
   The result is visible to the unlocked chat like an ordinary message.
-  Cancel uses normal message deletion. Delete and wipe cascade (Inv 62).
+  Either participant can cancel an open pair using normal message deletion.
+  Delete and wipe cascade (Inv 62).
   Tests live in `test_livechat_mutual.py` and `serverThread.test.ts`.
 
 ## 19. The would-you-rather game (workspace 00045, decisions/00182, Inv 54)
