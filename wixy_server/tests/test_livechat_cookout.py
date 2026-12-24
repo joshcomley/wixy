@@ -474,7 +474,7 @@ def view_for(
 
 class TestSchema:
     def test_the_latest_schema_version_is_24(self) -> None:
-        assert _LATEST_SCHEMA_VERSION == 27  # v27 partial reply quotes
+        assert _LATEST_SCHEMA_VERSION == 28  # v28 mutual reveal titles
 
     def test_a_fresh_database_has_the_three_tables(
         self, store: LiveChatStore, db_path: Path

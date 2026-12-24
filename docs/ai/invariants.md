@@ -2,7 +2,8 @@
 
 ### Inv 62 — Both mutual answers stay sealed until two timely taps
 
-`LiveChatStore.mutual` serializes moves. Both answers must exist before the
+The optional title is shared immediately and stored separately from the two
+answers. `LiveChatStore.mutual` serializes moves. Both answers must exist before the
 first tap. Only the other seat can complete the pair strictly before ten
 seconds elapse. Repeated taps by the starter never extend an active window.
 `_load_mutual` projects both answers to NULL in SQL until completion, including

@@ -192,3 +192,59 @@ def test_unicode_answer_at_character_limit(store: LiveChatStore) -> None:
         )
         final = client.post(url, headers=headers, json=dict(**b, seq=seq, answer=None))
         assert final.json()["message"]["mutual"]["answers"] == [answer, "fish\u00a0and chips"]
+
+
+@pytest.mark.parametrize("raw", [None, "  ", "  Dinner tonight?  ", "🍽" * 80])
+def test_optional_title(store: LiveChatStore, raw: str | None) -> None:
+    app = FastAPI()
+    app.include_router(router)
+    app.state.livechat_store = store
+    app.state.livechat_notifier = LiveChatNotifier()
+    app.state.livechat_secret = b"x" * 32
+    token, _ = mint_unlock_token(app.state.livechat_secret, email="", now=time.time())
+    headers = {SERVER_TOKEN_HEADER: token}
+    url = BASE + "/mutual"
+    expected = (raw or "").strip()
+    a = dict(sender="Josh", deviceId="device-one")
+    b = dict(sender="Sam", deviceId="device-two")
+    with TestClient(app, headers=headers) as client:
+        for invalid in ("x" * 81, "two\nlines"):
+            assert (
+                client.post(url, json=dict(**a, seq=None, answer="Soup", title=invalid)).status_code
+                == 422
+            )
+        first = client.post(url, json=dict(**a, seq=None, answer="Soup", title=raw))
+        assert first.status_code == 200, first.text
+        msg = first.json()["message"]
+        seq = msg["seq"]
+        assert msg["text"] is None
+        blank = {"answers": None, "names": ["Josh"], "remainingMs": 0, "starter": None}
+        assert msg["mutual"] == (dict(blank, title=expected) if expected else blank)
+        assert client.get(url).json()["message"]["mutual"] == msg["mutual"]
+        assert client.get(BASE + "/messages").json()["pendingMutual"]["mutual"] == msg["mutual"]
+        change = client.post(url, json=dict(**b, seq=seq, answer="Bread", title="Replacement"))
+        assert change.status_code == 422
+        for move in (dict(**b, seq=seq, answer="Bread"), dict(**a, seq=seq, answer=None)):
+            response = client.post(url, json=move)
+            assert response.status_code == 200
+            assert "Soup" not in response.text and "Bread" not in response.text
+            assert response.json()["message"]["mutual"].get("title", "") == expected
+        final = client.post(url, json=dict(**b, seq=seq, answer=None)).json()["message"]
+        assert final["mutual"]["answers"] == ["Soup", "Bread"]
+        assert final["mutual"].get("title", "") == expected
+        assert client.get(BASE + "/messages").json()["messages"] == [final]
+
+
+def test_upgrade_v27_preserves_untitled_pair(tmp_path: Path) -> None:
+    import sqlite3
+
+    path = tmp_path / "server.db"
+    db = LiveChatStore(path)
+    seq = db.mutual(("Josh", "device-one", ""), answer="Soup", seq=None)
+    with sqlite3.connect(path) as conn:
+        conn.execute("ALTER TABLE mutual_reveals DROP COLUMN title")
+        conn.execute("PRAGMA user_version = 27")
+    conn.close()
+    pending = LiveChatStore(path).active_mutual()
+    assert pending and pending.seq == seq and pending.mutual
+    assert pending.mutual.answers is None and "title" not in pending.mutual.wire()

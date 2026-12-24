@@ -46,8 +46,8 @@ def _drop(db: Path, table: str, columns: set[str], version: int) -> None:
         conn.close()
 
 
-def test_the_merged_latest_is_27() -> None:
-    assert _LATEST_SCHEMA_VERSION == 27
+def test_the_merged_latest_is_28() -> None:
+    assert _LATEST_SCHEMA_VERSION == 28
 
 
 def test_a_database_at_mains_latest_version_23_gains_the_cookout_mode(tmp_path: Path) -> None:

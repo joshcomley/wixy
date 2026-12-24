@@ -2153,13 +2153,18 @@ side (schema, routes, the live relay and erasure) is §18. This section covers t
 
 ## Mutual reveal
 
-The private thread's + menu opens an independent answer field. The chat draft
+The private thread's + menu opens an independent answer field and an optional “What is it?” title. The chat draft
 is untouched. `server/mutualReveal.ts` keeps one open pair above the composer.
 `server/mutualView.ts` draws the same ink bar for every sealed answer and scrubs
 both away on a live result, respecting reduced motion. History opens directly.
 
 - `POST /mutual` starts a pair with a null seq and a trimmed text answer
   of 1–200 Unicode code points, including joined emoji and internal spaces.
+  A starter can include a plain-text `title` of up to 80 Unicode code points
+  after trimming. It is visible to both participants immediately. Only
+  titled pairs include `mutual.title` in history, active and stream responses.
+  Missing, null and blank titles retain the untitled format. A nonblank
+  title on any later move returns 422.
   ASCII control characters and unpaired surrogates are rejected. Send the
   open seq and an answer to join, or the open
   seq and null answer to tap Reveal. Use the original name, browser device ID
@@ -2173,6 +2178,8 @@ both away on a live result, respecting reduced motion. History opens directly.
   The server samples time after acquiring the write lock. An expired tap
   displays as inactive. The next tap opens a fresh ten-second window.
 - Schema v26 stores the pair in `mutual_reveals`, keyed by `messages.seq`.
+  Schema v28 adds nullable `title` to that row. It stays with the pair when
+  the anchor moves and is never copied into ordinary message text.
   The pending placeholder has no body and stays out of the scrolling list.
   The completing transaction moves the pair to a new message at the tail,
   deletes the placeholder and emits its deletion followed by the result.

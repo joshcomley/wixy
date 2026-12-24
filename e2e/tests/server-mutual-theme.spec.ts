@@ -20,7 +20,9 @@ test("mutual reveal follows each screen's theme from typing through the result",
     await a.locator(".wx-srv-more-mutual").click();
     const dark = a.locator(".wx-mutual-host .wx-mutual");
     const light = b.locator(".wx-mutual-host .wx-mutual");
-    const input = dark.locator("input");
+    const title = dark.getByLabel(/What is it/);
+    await title.fill("Dinner tonight?");
+    const input = dark.getByLabel("Secret answer");
     await input.fill("Soup");
     expect(await brightness(dark)).toBeLessThan(80);
     expect(await brightness(input)).toBeLessThan(80);
@@ -28,13 +30,17 @@ test("mutual reveal follows each screen's theme from typing through the result",
     await expect(a.locator("html")).toHaveAttribute("data-theme", "light");
     expect(await brightness(dark)).toBeGreaterThan(200);
     await expect(input).toHaveValue("Soup");
+    await expect(title).toHaveValue("Dinner tonight?");
     await a.emulateMedia({ colorScheme: "dark" });
     await expect(a.locator("html")).toHaveAttribute("data-theme", "dark");
     // The third rapid tap after + and the menu item is the chat panic gesture.
     // Playwright fills the entire answer instantly, unlike a person typing.
     await a.waitForTimeout(500);
     await dark.getByText("Seal", { exact: true }).click();
-    await light.locator("input").fill("Carbonara");
+    await expect(light.locator(".wx-mutual-title")).toHaveText("Dinner tonight?");
+    await expect(light.locator(".wx-mutual-title-input")).toHaveCount(0);
+    await expect(light).not.toContainText("Soup");
+    await light.getByLabel("Secret answer").fill("Carbonara");
     expect(await brightness(light)).toBeGreaterThan(200);
     await light.getByText("Seal", { exact: true }).click();
     await dark.getByText("Reveal", { exact: true }).click();
@@ -42,6 +48,9 @@ test("mutual reveal follows each screen's theme from typing through the result",
     expect(await brightness(dark)).toBeLessThan(80);
     await light.getByText("Reveal", { exact: true }).click();
     const result = ".wx-srv-bubble-mutual .wx-mutual";
+    for (const page of [a, b]) {
+      await expect(page.locator(result + " .wx-mutual-title")).toHaveText("Dinner tonight?");
+    }
     await expect(a.locator(result + " dd")).toHaveText(["Soup", "Carbonara"]);
     expect(await brightness(a.locator(result))).toBeLessThan(80);
     expect(await brightness(b.locator(result))).toBeGreaterThan(200);
