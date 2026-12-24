@@ -422,6 +422,68 @@ describe("Cupcake's gift", () => {
     expect(gift()?.querySelector("#prompt")?.textContent).toContain("Waiting for Bubble");
   });
 
+  it("gift renewal cannot resurrect a deleted gift when its original send resolves late", async () => {
+    await mount();
+    let confirm!: (result: { ok: true; message: Message }) => void;
+    sendMessage.mockReturnValue(new Promise((resolve) => { confirm = resolve; }));
+    view.element.querySelector<HTMLTextAreaElement>("textarea")!.value = "giftygifty";
+    view.element.querySelector<HTMLButtonElement>(".wx-chat-send-button")!.click();
+    const sent = { ...message(50, "giftygifty", "Cupcake"), clientId: sendMessage.mock.calls[0]![1].clientId };
+    getHistory.mockResolvedValueOnce(page([sent]));
+    await view.attach({ ...SESSION, token: "renewed" });
+    expect(view.element.querySelector(".wx-srv-gift-button")).toBeTruthy();
+    await view.attach({ ...SESSION, token: "renewed-again" });
+    expect(gift()).toBeUndefined();
+    confirm({ ok: true, message: sent });
+    await sendMessage.mock.results[0]!.value;
+    expect(view.element.querySelector(".wx-srv-gift-button")).toBeNull();
+    expect(gift()).toBeUndefined();
+  });
+
+  it("gift renewal checks a manually opened gift outside the main history range", async () => {
+    const reply: Message = {
+      ...message(100, "Look"),
+      replyTo: { seq: 4, sender: "Cupcake", text: "giftygifty", truncated: false, media: null },
+    };
+    await mount([reply], "Bubble");
+    const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+    try {
+      getHistory.mockResolvedValueOnce({ ...page([message(4, "giftygifty", "Cupcake")]), hasNewer: true });
+      view.element.querySelector<HTMLElement>(".wx-srv-quote")!.click();
+      await flush();
+    } finally {
+      if (previous) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previous);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+    view.element.querySelector<HTMLElement>(".wx-srv-gift-button")!.click();
+    const opened = gift();
+    expect(opened).toBeTruthy();
+    getHistory.mockResolvedValueOnce(page([reply])).mockResolvedValueOnce(page([message(4, "giftygifty", "Cupcake")]));
+    await view.attach({ ...SESSION, token: "renewed" });
+    expect(gift()).toBe(opened);
+    getHistory.mockResolvedValue(page([message(100, "Look")]));
+    await view.attach({ ...SESSION, token: "renewed-again" });
+    expect(gift()).toBeUndefined();
+  });
+
+  it.each([false, true])("gift renewal accepts a confirmation only for the newest gift (newer present: %s)", async (newer) => {
+    await mount();
+    let confirm!: (result: { ok: true; message: Message }) => void;
+    sendMessage.mockReturnValue(new Promise((resolve) => { confirm = resolve; }));
+    view.element.querySelector<HTMLTextAreaElement>("textarea")!.value = "giftygifty";
+    view.element.querySelector<HTMLButtonElement>(".wx-chat-send-button")!.click();
+    const sent = { ...message(50, "giftygifty", "Cupcake"), clientId: sendMessage.mock.calls[0]![1].clientId };
+    const history = newer ? [sent, message(51, "giftygifty", "Cupcake")] : [sent];
+    getHistory.mockResolvedValue(page(history));
+    await view.attach({ ...SESSION, token: "renewed" });
+    confirm({ ok: true, message: sent });
+    await sendMessage.mock.results[0]!.value;
+    expect(view.element.querySelectorAll(".wx-srv-gift-button")).toHaveLength(history.length);
+    if (newer) expect(gift()).toBeUndefined();
+    else expect(gift()?.querySelector("#prompt")?.textContent).toContain("Waiting for Bubble");
+  });
+
   it("only accepts id-less live cues with safe positive integers", () => {
     const frame = { event: "gift_open", id: null, data: '{"seq":42}' };
     expect(mapSseEvent(frame)).toEqual({ type: "gift_open", seq: 42 });
