@@ -591,7 +591,7 @@ Moved = tuple[CookoutRoundRow, bool]
 MAX_PICTURE_TRIES = 3
 """How many times a round's picture hunt may begin (the first, then re-claims after a hunt died)
 before the wait is ended as `failed`."""
-_LATEST_SCHEMA_VERSION = 27
+_LATEST_SCHEMA_VERSION = 28
 WYR_REVEAL_WINDOW_S = 30.0
 ADVENTURE_ROULETTE_SETTLE_S = 5.0
 """Spec §3.4: the country roulette starts this long after the second spin stops (glide + zoom)."""
@@ -1481,7 +1481,7 @@ def _load_mutual(conn: sqlite3.Connection, seqs: list[int]) -> dict[int, MutualS
         return {}
     marks = ",".join("?" for _ in seqs)
     rows = conn.execute(
-        "SELECT seq,name1,name2,starter,deadline,CASE WHEN complete THEN answer1 END AS a,"
+        "SELECT seq,name1,name2,starter,deadline,title,CASE WHEN complete THEN answer1 END AS a,"
         f"CASE WHEN complete THEN answer2 END AS b FROM mutual_reveals WHERE seq IN ({marks})",
         seqs,
     )
@@ -1491,6 +1491,7 @@ def _load_mutual(conn: sqlite3.Connection, seqs: list[int]) -> dict[int, MutualS
             row["starter"],
             row["deadline"],
             (row["a"], row["b"]) if row["a"] is not None else None,
+            title=row["title"],
         )
         for row in rows
     }
@@ -1888,6 +1889,12 @@ class LiveChatStore:
                     if column not in existing_columns:
                         conn.execute(f"ALTER TABLE messages ADD COLUMN {column} INTEGER")
                 conn.execute("PRAGMA user_version = 27")
+                current = 27
+            if current < 28:
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(mutual_reveals)")}
+                if "title" not in columns:
+                    conn.execute("ALTER TABLE mutual_reveals ADD COLUMN title TEXT")
+                conn.execute("PRAGMA user_version = 28")
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
@@ -2818,6 +2825,7 @@ class LiveChatStore:
         *,
         answer: str | None,
         seq: int | None,
+        title: str | None = None,
         now: float | None = None,
     ) -> int:
         """Serialize moves and sample time only after acquiring the write lock."""
@@ -2842,9 +2850,9 @@ class LiveChatStore:
                     raise MutualConflict
                 seq = new_anchor()
                 conn.execute(
-                    "INSERT INTO mutual_reveals(seq,name1,device1,email1,answer1) "
-                    "VALUES(?,?,?,?,?)",
-                    (seq, *player, answer),
+                    "INSERT INTO mutual_reveals(seq,name1,device1,email1,answer1,title) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (seq, *player, answer, title),
                 )
                 event = "message"
             elif row is None or row["seq"] != seq:

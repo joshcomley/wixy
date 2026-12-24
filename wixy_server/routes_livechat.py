@@ -1372,6 +1372,7 @@ class MutualMove(BaseModel):
     deviceId: str
     seq: int | None
     answer: str | None
+    title: str | None = None
 
 
 @router.get("/mutual", response_model=None)
@@ -1388,6 +1389,12 @@ async def mutual_move(request: Request, body: MutualMove) -> JSONResponse:
     auth = await require_server_token(request)
     sender = body.sender.strip()
     answer = body.answer.strip() if body.answer is not None else None
+    title = (body.title or "").strip() or None
+    if title is not None:
+        if body.seq is not None:
+            return _invalid("Only the person starting a reveal can set the title")
+        if len(title) > 80 or _CONTROL_CHAR_RE.search(title) or has_unpaired_surrogate(title):
+            return _invalid("Use up to 80 characters without control characters for the title")
     if not _valid_sender(sender) or not 8 <= len(body.deviceId) <= 64:
         return _invalid("Invalid player")
     if body.seq is not None and not 0 < body.seq <= _SQLITE_MAX_INTEGER:
@@ -1403,7 +1410,7 @@ async def mutual_move(request: Request, body: MutualMove) -> JSONResponse:
     player = (sender, body.deviceId, auth.email)
     try:
         seq = await anyio.to_thread.run_sync(
-            lambda: store.mutual(player, answer=answer, seq=body.seq)
+            lambda: store.mutual(player, answer=answer, seq=body.seq, title=title)
         )
     except MutualConflict:
         return JSONResponse(status_code=409, content={"error": "mutual_conflict"})

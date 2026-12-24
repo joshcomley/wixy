@@ -218,7 +218,7 @@ describe("mountServerThread", () => {
     chat.value = "ordinary";
     root.querySelector<HTMLButtonElement>(".wx-srv-more-button")!.click();
     root.querySelector<HTMLButtonElement>(".wx-srv-more-mutual")!.click();
-    const answer = root.querySelector<HTMLInputElement>(".wx-mutual input")!;
+    const answer = root.querySelector<HTMLInputElement>(".wx-mutual-answer")!;
     answer.value = "secret";
     answer.dispatchEvent(new Event("input"));
     expect(chat.value).toBe("ordinary");

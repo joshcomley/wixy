@@ -21,3 +21,16 @@ Exercise secrecy, seat binding, races, deadline boundary, reconnect, deletion an
 The pinned controls and completed pair follow the admin shell's Light, Dark
 or System choice on each device. Keep the ink bars black in both themes.
 A live theme change preserves the draft, countdown and reveal state.
+
+## Optional title
+
+The starter sees “What is it?” above the answer field, marked optional and
+visible to both. Keep the answer field focused so a title can be skipped
+without an extra tap. Seal submits both fields together. A missing or blank
+title leaves the existing wire shape and timeline entry unchanged.
+
+Only the first seal sets the title. Display it as plain text above the
+sealed pair, throughout the countdown and above the combined result in
+history. If both users start typing, keep the answer draft and show the
+winning title. Trim the title and allow up to 80 Unicode code points.
+The title shares the pair's delete and wipe lifecycle.

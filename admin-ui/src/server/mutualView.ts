@@ -1,11 +1,21 @@
-/** The sealed state has no text to measure, copy or announce. */
+/** The shared title is visible. Sealed answers are absent until both people tap. */
 export interface MutualPair {
+  title?: string;
   names: string[];
   answers: string[] | null;
 }
 
 export function paintPair(root: HTMLElement, pair: MutualPair, animate = false): void {
   const doc = root.ownerDocument;
+  const content = doc.createElement("div");
+  content.className = "wx-mutual-content";
+  if (pair.title) {
+    const topic = doc.createElement("div");
+    topic.className = "wx-mutual-title";
+    topic.dir = "auto";
+    topic.textContent = pair.title;
+    content.append(topic);
+  }
   const list = doc.createElement("dl");
   list.className = "wx-mutual-pair";
   for (let i = 0; i < 2; i++) {
@@ -29,7 +39,8 @@ export function paintPair(root: HTMLElement, pair: MutualPair, animate = false):
     column.append(name, value);
     list.appendChild(column);
   }
-  root.appendChild(list);
+  content.append(list);
+  root.append(content);
 }
 
 export function makeSlip(doc: Document, complete = false): HTMLElement {

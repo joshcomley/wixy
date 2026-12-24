@@ -29,7 +29,7 @@ describe("mutual reveal lifecycle", () => {
     const view = createMutualReveal(document, identity, () => session, vi.fn(), seq => deleted.has(seq));
     try {
       view.open();
-      const input = view.host.querySelector("input")!;
+      const input = view.host.querySelector<HTMLInputElement>('[aria-label="Secret answer"]')!;
       input.value = "answer";
       view.host.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
 
@@ -70,7 +70,7 @@ describe("mutual reveal lifecycle", () => {
     const view = createMutualReveal(document, identity, () => session, vi.fn(), () => false);
     try {
       view.open();
-      const input = view.host.querySelector("input")!;
+      const input = view.host.querySelector<HTMLInputElement>('[aria-label="Secret answer"]')!;
       const form = view.host.querySelector("form")!;
       const answer = "👩‍🍳" + "🙂".repeat(197);
       input.value = answer + "🙂";
@@ -104,7 +104,7 @@ describe("mutual reveal lifecycle", () => {
     const view = createMutualReveal(document, identity, () => session, vi.fn(), () => false);
     try {
       view.open();
-      const input = view.host.querySelector("input")!;
+      const input = view.host.querySelector<HTMLInputElement>('[aria-label="Secret answer"]')!;
       const form = view.host.querySelector("form")!;
       input.value = padding + answer + padding;
       input.dispatchEvent(new Event("input"));
@@ -123,14 +123,21 @@ describe("mutual reveal lifecycle", () => {
     document.body.append(view.host);
     try {
       view.open();
-      const input = view.host.querySelector("input")!;
+      const input = view.host.querySelector<HTMLInputElement>('[aria-label="Secret answer"]')!;
       input.value = "dinner";
       input.dispatchEvent(new Event("input"));
       input.setSelectionRange(2, 2);
       expect(document.activeElement).toBe(input);
 
-      view.receive(pending(7, "Josh"));
-      const updated = view.host.querySelector("input")!;
+      const local = view.host.querySelector<HTMLInputElement>(".wx-mutual-title-input")!;
+      local.value = "My draft";
+      const incoming = pending(7, "Josh");
+      view.receive({ ...incoming, mutual: { ...incoming.mutual!, title: "<b>Dinner?</b>" } });
+      expect(view.host.querySelector(".wx-mutual-title-input")).toBeNull();
+      expect(view.host.querySelector(".wx-mutual-title")!.textContent).toBe("<b>Dinner?</b>");
+      expect(view.host.querySelector(".wx-mutual-title b")).toBeNull();
+      expect(view.host.textContent).not.toContain("My draft");
+      const updated = view.host.querySelector<HTMLInputElement>('[aria-label="Secret answer"]')!;
       expect(updated).toBe(input);
       expect(view.host.querySelector("dt")!.textContent).toBe("Josh");
       expect(view.host.querySelectorAll(".wx-mutual-sealed")).toHaveLength(1);
@@ -140,6 +147,33 @@ describe("mutual reveal lifecycle", () => {
     } finally {
       view.reset();
       view.host.remove();
+    }
+  });
+});
+
+describe("optional mutual title", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["   ", "  Dinner tonight?  "])("sends only a non-empty title on creation (%s)", async title => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ message: pending(7, "Sam") })));
+    vi.stubGlobal("fetch", fetchMock);
+    const view = createMutualReveal(document, identity, () => session, vi.fn(), () => false);
+    try {
+      view.open();
+      const topic = view.host.querySelector<HTMLInputElement>(".wx-mutual-title-input");
+      expect(topic).not.toBeNull();
+      topic!.value = title;
+      view.host.querySelector<HTMLInputElement>('[aria-label="Secret answer"]')!.value = "Soup";
+      view.host.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+      expect(fetchMock).toHaveBeenCalledWith("/api/admin/server/mutual", expect.objectContaining({
+        body: JSON.stringify({
+          seq: null, sender: "Sam", deviceId: "device-two", answer: "Soup",
+          ...(title.trim() ? { title: title.trim() } : {}),
+        }),
+      }));
+      await vi.waitFor(() => expect(view.host.querySelector("input")).toBeNull());
+    } finally {
+      view.reset();
     }
   });
 });

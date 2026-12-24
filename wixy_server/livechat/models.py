@@ -171,6 +171,7 @@ class MutualSummary:
     starter: str | None
     deadline: float | None
     answers: tuple[str, str] | None
+    title: str | None = None
 
     def wire(self) -> JsonObject:
         import time
@@ -178,6 +179,7 @@ class MutualSummary:
         now = time.time()
         active = self.deadline is not None and self.deadline > now
         return {
+            **({"title": self.title} if self.title else {}),
             "names": list(self.names),
             "starter": self.starter if active else None,
             "remainingMs": round((self.deadline - now) * 1000) if active and self.deadline else 0,

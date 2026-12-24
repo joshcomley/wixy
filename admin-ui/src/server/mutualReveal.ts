@@ -7,7 +7,7 @@ import { makeSlip, paintPair } from "./mutualView";
 // Python str.strip() trims Unicode White_Space plus four ASCII separators.
 // Unlike JS trim(), it keeps U+FEFF. All of these whitespace characters fit
 // in one UTF-16 code unit. Scan each edge once, even for long pasted text.
-function trimAnswer(value: string): string {
+function trimField(value: string): string {
   const space = /[\p{White_Space}\u001c-\u001f]/u;
   let start = 0;
   let end = value.length;
@@ -60,7 +60,7 @@ export function createMutualReveal(
     draw();
   }
 
-  async function submit(answer: string | null, cancel = false): Promise<void> {
+  async function submit(answer: string | null, cancel = false, title?: string): Promise<void> {
     const owner = session();
     if (!owner) return;
     const start = version;
@@ -77,7 +77,7 @@ export function createMutualReveal(
       }
       const response = await serverFetch("/mutual", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ seq, sender: identity.getName(), deviceId: identity.getDeviceId(), answer }),
+        body: JSON.stringify({ seq, sender: identity.getName(), deviceId: identity.getDeviceId(), answer, title }),
       }, owner);
       if (response.status === 409) {
         const fresh = await serverFetch("/mutual", { method: "GET" }, owner);
@@ -128,21 +128,41 @@ export function createMutualReveal(
     header.append(close);
     if (pair) paintPair(root, pair);
     if (!mine && names.length < 2) {
-      const existingInput = host.querySelector("input");
+      const existingInput = host.querySelector<HTMLInputElement>(".wx-mutual-answer");
       const existingForm = existingInput?.form;
       if (existingInput && !existingInput.disabled && existingForm && doc.activeElement === existingInput) {
         // Update the slip around the live input so a partner's seal does not
         // interrupt typing, selection or the mobile keyboard.
         const previousRoot = existingForm.parentElement!;
         previousRoot.querySelector("header")!.replaceWith(header);
-        previousRoot.querySelector(".wx-mutual-pair")?.remove();
-        const pairList = root.querySelector(".wx-mutual-pair");
-        if (pairList) existingForm.before(pairList);
+        previousRoot.querySelector(".wx-mutual-content")?.remove();
+        const content = root.querySelector(".wx-mutual-content");
+        if (content) {
+          // The first seal determines the public title, never the other person's draft.
+          existingForm.querySelector(".wx-mutual-prompt")?.remove();
+          existingForm.before(content);
+        }
         previousRoot.querySelector('[role="alert"]')!.textContent = "";
         return;
       }
       const form = doc.createElement("form");
+      if (!pair) {
+        const label = doc.createElement("label");
+        label.className = "wx-mutual-prompt";
+        label.append("What is it?");
+        const hint = doc.createElement("small");
+        hint.textContent = "Optional · visible to both";
+        const topic = doc.createElement("input");
+        topic.className = "wx-mutual-title-input";
+        topic.placeholder = "e.g. Dinner tonight";
+        topic.autocomplete = "off";
+        topic.enterKeyHint = "next";
+        topic.oninput = () => topic.setCustomValidity("");
+        label.append(hint, topic);
+        form.append(label);
+      }
       const input = doc.createElement("input");
+      input.className = "wx-mutual-answer";
       input.placeholder = "Your answer…";
       input.setAttribute("aria-label", "Secret answer");
       input.autocomplete = "off";
@@ -156,7 +176,14 @@ export function createMutualReveal(
       seal.textContent = "Seal";
       form.onsubmit = (e) => {
         e.preventDefault();
-        const answer = trimAnswer(input.value);
+        const topic = form.querySelector<HTMLInputElement>(".wx-mutual-title-input");
+        const title = topic ? trimField(topic.value) : "";
+        if (topic && (Array.from(title).length > 80 || /[\x00-\x1f\x7f]/.test(title))) {
+          topic.setCustomValidity("Use up to 80 characters without control characters.");
+          topic.reportValidity();
+          return;
+        }
+        const answer = trimField(input.value);
         // Count Unicode code points, as the server does. HTML maxlength counts
         // UTF-16 code units and would truncate valid answers containing emoji.
         if (!answer || Array.from(answer).length > 200) {
@@ -164,7 +191,7 @@ export function createMutualReveal(
           input.reportValidity();
           return;
         }
-        void submit(answer);
+        void submit(answer, false, title || undefined);
       };
       form.append(input, seal);
       root.append(form);
@@ -214,7 +241,7 @@ export function createMutualReveal(
     host, reset, receive,
     open() {
       if (host.hidden) draw();
-      host.querySelector<HTMLElement>("input,footer button")?.focus();
+      host.querySelector<HTMLElement>(".wx-mutual-answer,footer button")?.focus();
     },
     deleted(seq: number) { if (seq === current?.seq) reset(); },
   };
