@@ -419,10 +419,12 @@ for (const [label, viewport] of [
         await configureCmd(fixturePage, { text: FINAL_TEXT });
 
         // -- 5. Stop: the bubble becomes the normal finished voice note ----------------------------
-        // The sender's own clock is the recorded length (paused time excluded).
-        const recordedS = seconds((await recordStatus(s).textContent()) ?? "");
-        expect(recordedS).toBeGreaterThanOrEqual(8);
+        // Live transcription can finish before eight recorded seconds, especially after a
+        // pause. Wait for the sender's clock (which excludes pauses) before sampling at Stop.
+        const recordedSeconds = async () => seconds((await recordStatus(s).textContent()) ?? "");
         await s.waitForTimeout(TAP_GAP_MS);
+        await expect.poll(recordedSeconds, { timeout: SLOW_MS }).toBeGreaterThanOrEqual(8);
+        const recordedS = await recordedSeconds();
         await s.getByRole("button", { name: "Stop live voice note" }).click();
 
         const finished = note(l, seq).locator(".wx-srv-voice:not(.wx-srv-voice-live)");
