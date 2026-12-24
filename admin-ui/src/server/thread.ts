@@ -4834,7 +4834,11 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           return;
         }
         if (result.ok) {
-          const message = confirmed!;
+          // A live reaction or quote removal may have overtaken either the send
+          // response or the renewal lookup. Prefer the live row at the point of use.
+          const message = isGift(result.message)
+            ? confirmedBySeq.get(result.message.seq) ?? confirmed!
+            : result.message;
           pendingClientId = null;
           discardServerDraft(draft);
           addConfirmed(message);
@@ -4983,6 +4987,21 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         }
         before = nextBefore;
       }
+      // A reply can leave the older history view while its quote is still in the
+      // sending bubble. Confirmed and expired echoes are hidden by renderThreadList.
+      const targets = new Set([pendingReply?.seq, gift.activeSeq]);
+      const echoTargets = new Map<string, number>();
+      const nowMs = now();
+      for (const echo of pendingEchoes) {
+        if (echo.replyTo && nowMs - echo.sentAt < ECHO_EXPIRY_MS && !confirmedClientIds.has(echo.clientId)) {
+          echoTargets.set(echo.clientId, echo.replyTo.seq);
+        }
+      }
+      if (echoTargets.size > 0) {
+        for (const message of refreshedMessages.values()) echoTargets.delete(message.clientId);
+        for (const target of echoTargets.values()) targets.add(target);
+      }
+
       if (oldestSeqAtAttach !== null) {
         // History omits deleted rows, and a wipe can return an empty first
         // page. Drop retained rows in the refreshed range before returning
@@ -4990,16 +5009,17 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         for (const seq of retainedSeqsAtAttach) {
           if (seq >= oldestSeqAtAttach && !refreshedMessages.has(seq)) {
             // A send or page read started before the deletion may still resolve.
-            deletedSeqs.add(seq);
-            confirmedBySeq.delete(seq);
-            gift.close(seq);
-            if (pendingReply?.seq === seq) setPendingReply(null);
+            // Only active targets need a quote scan, even on a full history wipe.
+            if (targets.has(seq)) forgetMissingAnchor(seq);
+            else {
+              deletedSeqs.add(seq);
+              confirmedBySeq.delete(seq);
+            }
           }
         }
       }
-      // Leaving a detached view can drop a reply target or an open gift outside the
-      // refreshed range. Check the anchor without loading the intervening history.
-      for (const target of new Set([pendingReply?.seq, gift.activeSeq])) {
+      // Verify older anchors without loading the intervening history.
+      for (const target of targets) {
         if (target === undefined || retainedSeqsAtAttach.has(target) || refreshedMessages.has(target)) continue;
         const page = await getHistory(session, { around: target, limit: 1 });
         if (epoch !== refreshEpoch || session !== currentSession || requestGeneration !== contentGeneration) return null;

@@ -477,22 +477,89 @@ describe("Cupcake's gift", () => {
     expect(gift()).toBeUndefined();
   });
 
-  it("gift renewal checks a manually opened gift outside the main history range", async () => {
+  it.each([false, true])("renewal clears a pending echo quoting a deleted gift (detached: %s)", async (detached) => {
+    const target = message(4, "giftygifty", "Cupcake");
     const reply: Message = {
       ...message(100, "Look"),
       replyTo: { seq: 4, sender: "Cupcake", text: "giftygifty", truncated: false, media: null },
     };
-    await mount([reply], "Bubble");
+    await mount([detached ? reply : target], "Bubble");
+    if (detached) await jumpToGift(target);
+    startReply();
+    getHistory.mockClear();
+    getHistory.mockResolvedValueOnce(page(detached ? [message(100, "Look")] : []));
+    await view.attach({ ...SESSION, token: "renewed" });
+    expect(view.element.querySelector(".wx-srv-echo")?.textContent).toContain("Look");
+    expect(view.element.querySelector(".wx-srv-quote")).toBeNull();
+    expect(getHistory).toHaveBeenCalledTimes(detached ? 2 : 1);
+  });
+
+  it("keeps the pending quote when its older gift still exists", async () => {
+    const target = message(4, "giftygifty", "Cupcake");
+    const latest = {
+      ...message(100, "Look"),
+      replyTo: { seq: 4, sender: "Cupcake", text: "giftygifty", truncated: false, media: null },
+    };
+    await mount([latest], "Bubble");
+    await jumpToGift(target);
+    startReply();
+    getHistory.mockResolvedValueOnce(page([latest])).mockResolvedValueOnce(page([target]));
+    const renewed = { ...SESSION, token: "renewed" };
+    await view.attach(renewed);
+    expect(getHistory).toHaveBeenLastCalledWith(renewed, { around: 4, limit: 1 });
+    expect(view.element.querySelector(".wx-srv-echo .wx-srv-quote")?.textContent).toContain("giftygifty");
+  });
+
+  function startReply(): void {
+    view.element.querySelector<HTMLElement>(".wx-srv-message-actions-trigger")!.click();
+    view.element.querySelector<HTMLElement>(".wx-srv-message-action-reply")!.click();
+    sendMessage.mockReturnValue(new Promise(() => {}));
+    view.element.querySelector<HTMLTextAreaElement>("textarea")!.value = "Look";
+    view.element.querySelector<HTMLButtonElement>(".wx-chat-send-button")!.click();
+    expect(view.element.querySelector(".wx-srv-echo .wx-srv-quote")).toBeTruthy();
+  }
+
+  it.each(["confirmed", "expired", "confirmed by renewal"])(
+    "skips an older quote lookup once the echo is %s",
+    async (state) => {
+      const latest = {
+        ...message(100, "Look"),
+        replyTo: { seq: 4, sender: "Cupcake", text: "giftygifty", truncated: false, media: null },
+      };
+      await mount([latest], "Bubble");
+      await jumpToGift(message(4, "giftygifty", "Cupcake"));
+      startReply();
+      const sent = { ...message(101, "Look"), clientId: sendMessage.mock.calls[0]![1].clientId };
+      if (state === "confirmed") view.handleStreamEvent({ type: "message", message: sent });
+      if (state === "expired") vi.setSystemTime(Date.now() + 31_000);
+      getHistory.mockClear();
+      getHistory.mockResolvedValueOnce(page(state === "expired" ? [latest] : [latest, sent]));
+      await view.attach({ ...SESSION, token: "renewed" });
+      expect(getHistory).toHaveBeenCalledTimes(1);
+      expect(view.element.querySelector(".wx-srv-echo")).toBeNull();
+    },
+  );
+
+  async function jumpToGift(target: Message): Promise<void> {
     const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
     try {
-      getHistory.mockResolvedValueOnce({ ...page([message(4, "giftygifty", "Cupcake")]), hasNewer: true });
+      getHistory.mockResolvedValueOnce({ ...page([target]), hasNewer: true });
       view.element.querySelector<HTMLElement>(".wx-srv-quote")!.click();
       await flush();
     } finally {
       if (previous) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previous);
       else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
     }
+  }
+
+  it("gift renewal checks a manually opened gift outside the main history range", async () => {
+    const reply: Message = {
+      ...message(100, "Look"),
+      replyTo: { seq: 4, sender: "Cupcake", text: "giftygifty", truncated: false, media: null },
+    };
+    await mount([reply], "Bubble");
+    await jumpToGift(message(4, "giftygifty", "Cupcake"));
     view.element.querySelector<HTMLElement>(".wx-srv-message-actions-trigger")!.click();
     view.element.querySelector<HTMLElement>(".wx-srv-message-action-reply")!.click();
     view.element.querySelector<HTMLElement>(".wx-srv-gift-button")!.click();
@@ -570,6 +637,48 @@ describe("Cupcake's gift", () => {
     expect(view.element.querySelector(".wx-srv-gift-button")).toBeNull();
     expect(gift()).toBeUndefined();
     view.handleStreamEvent({ type: "message", message: sent });
+    expect(gift()).toBeTruthy();
+  });
+
+  it("a delayed gift send response preserves a live reaction without renewal", async () => {
+    await mount();
+    const { confirm, sent } = pendingGift();
+    view.handleStreamEvent({ type: "message", message: sent });
+    view.handleStreamEvent({
+      type: "message_updated",
+      message: { ...sent, reactions: [{ emoji: "👍", count: 1, senders: ["Bubble"] }] },
+    });
+    expect(view.element.querySelector(".wx-srv-reaction-chip")).toBeTruthy();
+    confirm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.element.querySelector(".wx-srv-reaction-chip")).toBeTruthy();
+  });
+
+  it("gift renewal preserves a live update that overtakes the lookup", async () => {
+    await mount([message(2, "gone")]);
+    view.element.querySelector<HTMLElement>(".wx-srv-message-actions-trigger")!.click();
+    view.element.querySelector<HTMLElement>(".wx-srv-message-action-reply")!.click();
+    const { confirm, sent } = pendingGift();
+    expect(sendMessage.mock.calls[0]![1].replyToSeq).toBe(2);
+    Object.assign(sent, { replyTo: { seq: 2, sender: "Bubble", text: "gone", truncated: false, media: null } });
+    await view.attach({ ...SESSION, token: "renewed" });
+    let finish!: (result: HistoryPage) => void;
+    getHistory.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    confirm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getHistory).toHaveBeenLastCalledWith(expect.anything(), { around: 50, limit: 1 });
+    view.handleStreamEvent({ type: "message", message: sent });
+    view.handleStreamEvent({ type: "message_deleted", seq: 2 });
+    view.handleStreamEvent({
+      type: "message_updated",
+      message: { ...sent, replyTo: null, reactions: [{ emoji: "👍", count: 1, senders: ["Bubble"] }] },
+    });
+    expect(view.element.querySelector(".wx-srv-quote")).toBeNull();
+    expect(view.element.querySelector(".wx-srv-reaction-chip")).toBeTruthy();
+    finish(page([sent]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.element.querySelector(".wx-srv-quote")).toBeNull();
+    expect(view.element.querySelector(".wx-srv-reaction-chip")).toBeTruthy();
     expect(gift()).toBeTruthy();
   });
 

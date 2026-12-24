@@ -2540,6 +2540,10 @@ If the gift is missing, the thread checks its sequence with the current token be
 showing it. A superseded refresh cannot apply its old rows. If verification fails, the
 confirmation stays hidden until history or live delivery can recover the message.
 A missing older anchor also clears any pending reply and blocks stale quotes.
+If a reply is still sending, renewal removes its deleted quote while preserving the
+reply text. Only a still-visible, unconfirmed reply needs an older target lookup.
+Once the gift is verified, the thread prefers the message it already holds so an
+older response cannot undo a live reaction or restore a removed quote.
 
 Bubble’s first tap on a live gift opens the scene locally and sends the message number to `POST server/gift/open`.
 Cupcake’s matching scene listens for the temporary `gift_open` signal. Display names are UI
