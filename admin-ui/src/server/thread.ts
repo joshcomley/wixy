@@ -1432,14 +1432,21 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         if (error instanceof ServerLockedError) hooks.lockNow("unauthorized");
         return;
       }
-      if (requestGeneration !== contentGeneration) return;
       if (result.ok) {
+        // The chat was wiped meanwhile. Whether the note went before or after the wipe, it must stay
+        // deletable, but the words it quoted are gone and only the stream may show it.
+        const wiped = requestGeneration !== contentGeneration;
+        const message = wiped ? { ...result.message, replyTo: null } : result.message;
         if (send.cancelled) {
           // The person threw the note away while this was in flight: nobody should keep it.
-          void deleteForEveryone(result.message);
+          void deleteForEveryone(message);
           return;
         }
-        send.message = result.message;
+        send.message = message;
+        if (wiped) {
+          updateRecorderUi();
+          return;
+        }
         addConfirmed(result.message);
         renderThreadList();
         gameFloat.noteSent(result.message.wyrRef ?? null);
