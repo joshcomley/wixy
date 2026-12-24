@@ -115,6 +115,7 @@ from wixy_server.livechat.models import (
     DrawingSummary,
     EventRow,
     MessageRow,
+    MutualSummary,
     PushSubscriptionRow,
     ReactionSummary,
     SearchHit,
@@ -589,7 +590,7 @@ Moved = tuple[CookoutRoundRow, bool]
 MAX_PICTURE_TRIES = 3
 """How many times a round's picture hunt may begin (the first, then re-claims after a hunt died)
 before the wait is ended as `failed`."""
-_LATEST_SCHEMA_VERSION = 25
+_LATEST_SCHEMA_VERSION = 26
 WYR_REVEAL_WINDOW_S = 30.0
 ADVENTURE_ROULETTE_SETTLE_S = 5.0
 """Spec §3.4: the country roulette starts this long after the second spin stops (glide + zoom)."""
@@ -686,6 +687,10 @@ class DrawingPointsOutOfBoundsError(LiveChatStoreError):
     `column_width` (+ the 50 px pad) — spec 07 §3's bound, which only the store can apply on
     append, because that route's body carries no columnWidth. `routes_livechat.py` maps this
     to 422 `invalid`. Carries no point value: it is chat content (Inv 53)."""
+
+
+class MutualConflict(LiveChatStoreError):
+    """Stale pair, unseated player, or duplicate submission."""
 
 
 class WyrRoundNotFoundError(LiveChatStoreError):
@@ -878,6 +883,7 @@ def _row_to_message(
     drawings: tuple[DrawingSummary, ...] = (),
     *,
     reply_to: MessageRow | None = None,
+    mutual: MutualSummary | None = None,
     wyr: WyrSummary | None = None,
     wyr_ref: tuple[int, Literal["wyr", "adventure", "cookout"]] | None = None,
     adventure: AdventureSummary | None = None,
@@ -902,6 +908,7 @@ def _row_to_message(
         view_claimed_at=row["view_claimed_at"],
         view_claim_email=row["view_claim_email"],
         canvas=row["canvas"],
+        mutual=mutual,
         wyr=wyr,
         wyr_ref=wyr_ref[0] if wyr_ref is not None else None,
         wyr_ref_kind=wyr_ref[1] if wyr_ref is not None else None,
@@ -1446,6 +1453,26 @@ def _load_reply_targets(
     }
 
 
+def _load_mutual(conn: sqlite3.Connection, seqs: list[int]) -> dict[int, MutualSummary]:
+    if not seqs:
+        return {}
+    marks = ",".join("?" for _ in seqs)
+    rows = conn.execute(
+        "SELECT seq,name1,name2,starter,deadline,CASE WHEN complete THEN answer1 END AS a,"
+        f"CASE WHEN complete THEN answer2 END AS b FROM mutual_reveals WHERE seq IN ({marks})",
+        seqs,
+    )
+    return {
+        row["seq"]: MutualSummary(
+            (row["name1"], row["name2"]) if row["name2"] else (row["name1"],),
+            row["starter"],
+            row["deadline"],
+            (row["a"], row["b"]) if row["a"] is not None else None,
+        )
+        for row in rows
+    }
+
+
 def _load_message(conn: sqlite3.Connection, seq: int) -> MessageRow:
     row = conn.execute("SELECT * FROM messages WHERE seq = ?", (seq,)).fetchone()
     if row is None:
@@ -1453,6 +1480,7 @@ def _load_message(conn: sqlite3.Connection, seq: int) -> MessageRow:
     attachments = _load_attachments_for(conn, [seq])[seq]
     reactions = _load_reactions_for(conn, [seq])[seq]
     drawings = _load_drawing_summaries_for(conn, [seq])[seq]
+    mutual = _load_mutual(conn, [seq]).get(seq)
     wyr = _load_wyr_summaries_for(conn, [seq]).get(seq)
     wyr_ref = _load_wyr_refs_for(conn, [seq]).get(seq)
     adventure = _load_adventure_summaries_for(conn, [seq]).get(seq)
@@ -1466,6 +1494,7 @@ def _load_message(conn: sqlite3.Connection, seq: int) -> MessageRow:
         reactions,
         drawings,
         reply_to=reply_to,
+        mutual=mutual,
         wyr=wyr,
         wyr_ref=wyr_ref,
         adventure=adventure,
@@ -1482,6 +1511,7 @@ def _hydrate_messages(
     attachments_by_seq = _load_attachments_for(conn, seqs)
     reactions_by_seq = _load_reactions_for(conn, seqs)
     drawings_by_seq = _load_drawing_summaries_for(conn, seqs)
+    mutual_by_seq = _load_mutual(conn, seqs)
     wyr_by_seq = _load_wyr_summaries_for(conn, seqs)
     wyr_ref_by_seq = _load_wyr_refs_for(conn, seqs)
     adventure_by_seq = _load_adventure_summaries_for(conn, seqs)
@@ -1496,6 +1526,7 @@ def _hydrate_messages(
             reactions_by_seq[row["seq"]],
             drawings_by_seq[row["seq"]],
             reply_to=reply_targets.get(row["reply_to_seq"]),
+            mutual=mutual_by_seq.get(row["seq"]),
             wyr=wyr_by_seq.get(row["seq"]),
             wyr_ref=wyr_ref_by_seq.get(row["seq"]),
             adventure=adventure_by_seq.get(row["seq"]),
@@ -1812,6 +1843,18 @@ class LiveChatStore:
                         conn.execute(ddl)
                 conn.execute("PRAGMA user_version = 25")
                 current = 25
+            if current < 26:
+                conn.execute("""CREATE TABLE IF NOT EXISTS mutual_reveals(
+                    seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE,
+                    name1 TEXT NOT NULL, device1 TEXT NOT NULL, email1 TEXT NOT NULL,
+                    answer1 TEXT NOT NULL,
+                    name2 TEXT, device2 TEXT, email2 TEXT, answer2 TEXT,
+                    starter TEXT, deadline REAL, complete INTEGER NOT NULL DEFAULT 0)""")
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_mutual "
+                    "ON mutual_reveals(complete) WHERE complete = 0"
+                )
+                conn.execute("PRAGMA user_version = 26")
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
@@ -2458,6 +2501,7 @@ class LiveChatStore:
             attachments_by_seq = _load_attachments_for(conn, list(by_seq.keys()))
             reactions_by_seq = _load_reactions_for(conn, list(by_seq.keys()))
             drawings_by_seq = _load_drawing_summaries_for(conn, list(by_seq.keys()))
+            mutual_by_seq = _load_mutual(conn, list(by_seq))
             wyr_by_seq = _load_wyr_summaries_for(conn, list(by_seq.keys()))
             wyr_ref_by_seq = _load_wyr_refs_for(conn, list(by_seq.keys()))
             adventure_by_seq = _load_adventure_summaries_for(conn, list(by_seq.keys()))
@@ -2477,6 +2521,7 @@ class LiveChatStore:
                         reactions_by_seq[seq],
                         drawings_by_seq[seq],
                         reply_to=reply_targets.get(row["reply_to_seq"]),
+                        mutual=mutual_by_seq.get(seq),
                         wyr=wyr_by_seq.get(seq),
                         wyr_ref=wyr_ref_by_seq.get(seq),
                         adventure=adventure_by_seq.get(seq),
@@ -2734,6 +2779,96 @@ class LiveChatStore:
             return [_row_to_drawing(row, strokes_by_drawing[row["id"]]) for row in rows]
 
     # -- would-you-rather game (schema v15, workspace 00045) ----------------------
+
+    def active_mutual(self) -> MessageRow | None:
+        with self._read_txn() as conn:
+            row = conn.execute("SELECT seq FROM mutual_reveals WHERE complete=0").fetchone()
+            return _load_message(conn, row["seq"]) if row else None
+
+    def mutual(
+        self,
+        player: tuple[str, str, str],
+        *,
+        answer: str | None,
+        seq: int | None,
+        now: float | None = None,
+    ) -> int:
+        """Serialize moves and sample time only after acquiring the write lock."""
+        sender, device, email = player
+        key = reactor_key(sender)
+        with self._write_txn() as conn:
+            stamp = time.time() if now is None else now
+            row = conn.execute("SELECT * FROM mutual_reveals WHERE complete=0").fetchone()
+
+            def new_anchor() -> int:
+                cursor = conn.execute(
+                    "INSERT INTO messages(client_id,sender,device_id,by_email,text,created_at) "
+                    "VALUES(?,?,?,?,NULL,?)",
+                    (uuid.uuid4().hex, sender, device, email or None, stamp),
+                )
+                assert cursor.lastrowid is not None
+                return cursor.lastrowid
+
+            event = "message_updated"
+            if seq is None:
+                if row or answer is None:
+                    raise MutualConflict
+                seq = new_anchor()
+                conn.execute(
+                    "INSERT INTO mutual_reveals(seq,name1,device1,email1,answer1) "
+                    "VALUES(?,?,?,?,?)",
+                    (seq, *player, answer),
+                )
+                event = "message"
+            elif row is None or row["seq"] != seq:
+                raise MutualConflict
+            elif answer is not None:
+                if row["name2"] or reactor_key(row["name1"]) == key or row["device1"] == device:
+                    raise MutualConflict
+                conn.execute(
+                    "UPDATE mutual_reveals SET name2=?,device2=?,email2=?,answer2=? WHERE seq=?",
+                    (*player, answer, seq),
+                )
+            else:
+                if row["name2"] is None:
+                    raise MutualConflict
+                seat = 1 if key == reactor_key(row["name1"]) else 2
+                name = row[f"name{seat}"]
+                if (
+                    key != reactor_key(name)
+                    or row[f"device{seat}"] != device
+                    or row[f"email{seat}"] != email
+                ):
+                    raise MutualConflict
+                if row["deadline"] is None or stamp >= row["deadline"]:
+                    conn.execute(
+                        "UPDATE mutual_reveals SET starter=?,deadline=? WHERE seq=?",
+                        (name, stamp + 10, seq),
+                    )
+                elif row["starter"] == name:
+                    return seq
+                else:
+                    # Move the pair to the current tail, even if the hidden placeholder
+                    # was many history pages ago. Publish only the final, adjacent pair.
+                    result = new_anchor()
+                    conn.execute(
+                        "UPDATE mutual_reveals SET seq=?,complete=1,starter=NULL,deadline=NULL "
+                        "WHERE seq=?",
+                        (result, seq),
+                    )
+                    conn.execute("DELETE FROM events WHERE message_seq=?", (seq,))
+                    conn.execute("DELETE FROM messages WHERE seq=?", (seq,))
+                    conn.execute(
+                        "INSERT INTO events(type,message_seq,created_at) "
+                        "VALUES('message_deleted',?,?)",
+                        (seq, stamp),
+                    )
+                    seq = result
+                    event = "message"
+            conn.execute(
+                "INSERT INTO events(type,message_seq,created_at) VALUES(?,?,?)", (event, seq, stamp)
+            )
+            return seq
 
     def create_wyr_round(
         self,

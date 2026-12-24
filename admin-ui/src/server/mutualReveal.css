@@ -1,0 +1,135 @@
+/* A small paper slip in the chat, with two identical ink stamps. */
+.wx-mutual {
+  --paper: #fff7df;
+  --ink: #231f1a;
+  --stamp: #973c22;
+  color: var(--ink);
+  background: var(--paper);
+  padding: 10px 14px;
+  border-block: 1px solid #cabc96;
+  min-width: 0;
+  box-sizing: border-box;
+  font: 15px/1.35 system-ui, sans-serif;
+}
+.wx-mutual [hidden], .wx-mutual[hidden] { display: none; }
+.wx-mutual header, .wx-mutual footer, .wx-mutual form {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.wx-mutual header {
+  font: bold 12px/1.4 ui-monospace, monospace;
+  text-transform: uppercase;
+  letter-spacing: .12em;
+  color: var(--stamp);
+}
+.wx-mutual header::before {
+  content: "";
+  width: 18px;
+  height: 4px;
+  border-block: 3px solid;
+  transform: rotate(-6deg);
+}
+.wx-mutual header span { flex: 1; }
+.wx-mutual-pair {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  padding-block: 8px;
+  margin: 0;
+}
+.wx-mutual-pair > div { min-width: 0; padding-right: 13px; }
+.wx-mutual-pair > div + div { padding: 0 0 0 12px; border-left: 1px dashed #b7a986; }
+.wx-mutual dt {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #685d46;
+  font-size: 13px;
+}
+.wx-mutual dd {
+  position: relative;
+  margin: 4px 0 0;
+  font: bold 18px/1.35 ui-monospace, monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.wx-mutual-sealed, .wx-mutual-scrub::after {
+  background: #151412;
+  clip-path: polygon(0 6%, 85% 0, 100% 4%, 99% 88%, 92% 95%, 76% 93%, 8% 100%, 1% 94%);
+}
+.wx-mutual-sealed { width: min(124px,100%); height: 25px; }
+.wx-mutual-scrub::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  animation: wx-mutual-erase 1.05s 80ms both;
+}
+@keyframes wx-mutual-erase {
+  0%, 9% { clip-path: inset(0); }
+  24% { clip-path: polygon(25% 0,100% 0,100% 100%,12% 100%); }
+  34% { clip-path: polygon(14% 0,100% 0,100% 100%,35% 100%); }
+  51% { clip-path: polygon(64% 0,100% 0,100% 100%,44% 100%); }
+  66% { clip-path: polygon(49% 0,100% 0,100% 100%,74% 100%); }
+  84% { clip-path: polygon(96% 0,100% 0,100% 100%,78% 100%); }
+  100% { clip-path: polygon(100% 0,100% 0,100% 100%,100% 100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wx-mutual-scrub::after { display: none; }
+}
+.wx-mutual button, .wx-mutual input {
+  font: inherit;
+  box-sizing: border-box;
+  min-height: 42px;
+  border-radius: 8px;
+}
+.wx-mutual button {
+  background: var(--ink);
+  color: var(--paper);
+  padding: 6px 15px;
+  font-weight: 650;
+  cursor: pointer;
+  border: 0;
+}
+.wx-mutual button:disabled { opacity: .65; cursor: default; }
+.wx-mutual header button {
+  color: #65573f;
+  background: transparent;
+  letter-spacing: normal;
+  padding: 0 4px;
+  min-height: 32px;
+}
+.wx-mutual input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  background: white;
+  color: var(--ink);
+  border: 1px solid #aa9c77;
+  font-size: 16px;
+  padding: 6px 10px;
+}
+.wx-mutual footer, .wx-mutual form {
+  border-top: 1px dashed #b7a986;
+  padding-top: 8px;
+  font-size: 14px;
+}
+.wx-mutual time {
+  font: bold 19px/1.25 ui-monospace, monospace;
+  color: var(--stamp);
+  white-space: nowrap;
+}
+
+.wx-mutual-host { flex: none; }
+.wx-mutual footer span { overflow-wrap: anywhere; }
+.wx-mutual [role="alert"] { color: var(--stamp); }
+.wx-srv-bubble.wx-srv-bubble-mutual {
+  align-self: stretch;
+  max-width: 100%;
+  width: 100%;
+  box-sizing: border-box;
+  background: transparent;
+  padding-inline: 0;
+  border: none;
+}
+.wx-srv-more-menu { max-height: calc(100% - 55px); overflow-y: auto; }

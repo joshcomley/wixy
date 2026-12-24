@@ -278,7 +278,7 @@ class TestSchema:
         db = tmp_path / "server" / "server.db"
         store = LiveChatStore(db)
         store.pending_upload_bytes()
-        assert _LATEST_SCHEMA_VERSION == 25  # v22+v23 live voice, v24 Cookout mode, v25 voice gaps
+        assert _LATEST_SCHEMA_VERSION == 26  # v26 mutual reveal
         conn = sqlite3.connect(str(db))
         try:
             assert conn.execute("PRAGMA user_version").fetchone()[0] == _LATEST_SCHEMA_VERSION

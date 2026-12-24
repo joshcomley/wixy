@@ -1,5 +1,16 @@
 # Invariants
 
+### Inv 62 — Both mutual answers stay sealed until two timely taps
+
+`LiveChatStore.mutual` serializes moves. Both answers must exist before the
+first tap. Only the other seat can complete the pair strictly before ten
+seconds elapse. Repeated taps by the starter never extend an active window.
+`_load_mutual` projects both answers to NULL in SQL until completion, including
+for the submitter. Delete and wipe remove the pair by cascade. A shared login
+identifies a household, so distinct names and browser IDs distinguish seats
+by convention. They cannot prove two different humans are present.
+See [Mutual reveal](livechat.md#mutual-reveal).
+
 ### Inv 61 — Public Adventure Time data never enters `server.db`; the public host serves only the public routes; public pictures are Commons-only
 
 The public, no-login Adventure Time (workspace 00065, `docs/ai/adventure-public.md`, decisions/00216) shares the

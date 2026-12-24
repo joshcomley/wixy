@@ -81,6 +81,10 @@ export interface ViewOnceInfo {
 }
 
 export interface Message {
+  readonly mutual?: import("../mutualView").MutualPair & {
+    readonly starter: string | null;
+    readonly remainingMs: number;
+  };
   readonly seq: number;
   readonly clientId: string;
   readonly sender: string;
@@ -128,6 +132,7 @@ export function parseWyrRefKind(value: unknown): WyrRefKind | null {
 }
 
 export interface HistoryPage {
+  readonly pendingMutual?: Message;
   readonly messages: readonly Message[];
   readonly hasMore: boolean;
   /** Only for `around` and `after`: anything newer than this page exists. */

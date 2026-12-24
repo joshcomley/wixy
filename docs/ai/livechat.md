@@ -2124,6 +2124,33 @@ side (schema, routes, the live relay and erasure) is §18. This section covers t
   ends if the panel is torn down before that create answers.
 
 
+## Mutual reveal
+
+The private thread's + menu opens an independent answer field. The chat draft
+is untouched. `server/mutualReveal.ts` keeps one open pair above the composer.
+`server/mutualView.ts` draws the same ink bar for every sealed answer and scrubs
+both away on a live result, respecting reduced motion. History opens directly.
+
+- `POST /mutual` starts a pair with a null seq and a trimmed printable answer
+  of 1–200 characters. Send the open seq and an answer to join, or the open
+  seq and null answer to tap Reveal. Use the original name, browser device ID
+  and authenticated email for each seat. The two names and device IDs must
+  differ. As in Cookout, shared sign-ins rely on the participants being honest.
+- `GET /mutual` recovers the active message on a conflict. The newest
+  `GET /messages` page also includes `pendingMutual: Message` when a pair
+  is open, even if its anchor is outside the page. Stream events use the same
+  projection. Only pair messages carry `mutual` with `names: string[]`,
+  `starter: string|null`, `remainingMs: number`, and `answers: [string,string]|null`.
+  The server samples time after acquiring the write lock. An expired tap
+  displays as inactive. The next tap opens a fresh ten-second window.
+- Schema v26 stores the pair in `mutual_reveals`, keyed by `messages.seq`.
+  The pending placeholder has no body and stays out of the scrolling list.
+  The completing transaction moves the pair to a new message at the tail,
+  deletes the placeholder and emits its deletion followed by the result.
+  The result is visible to the unlocked chat like an ordinary message.
+  Cancel uses normal message deletion. Delete and wipe cascade (Inv 62).
+  Tests live in `test_livechat_mutual.py` and `serverThread.test.ts`.
+
 ## 19. The would-you-rather game (workspace 00045, decisions/00182, Inv 54)
 
 The header's ... menu has a **Would you rather?** item. It starts a round: a card in the thread
