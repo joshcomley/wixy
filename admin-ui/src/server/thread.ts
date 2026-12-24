@@ -6,6 +6,8 @@
 // mirrors the Inv 24 corollary: a flex column, the thread is the only scroll
 // region, the composer is pinned by layout.
 
+import { createMutualReveal } from "./mutualReveal";
+import { makeSlip, paintPair } from "./mutualView";
 import type { ChatComposer, ComposerDraft } from "../chatComposer";
 import { mountChatComposer } from "../chatComposer";
 import { mountChatThreadScroll, type ChatThreadScroll } from "../chatThreadScroll";
@@ -334,7 +336,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   const moreButton = documentRef.createElement("button");
   moreButton.type = "button";
   moreButton.className = "wx-srv-more-button";
-  moreButton.textContent = "\u22EF";
+  moreButton.textContent = "+";
   moreButton.title = "More";
   moreButton.setAttribute("aria-label", "More");
   moreButton.setAttribute("aria-haspopup", "menu");
@@ -396,6 +398,19 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   canvasItemHint.textContent = "Add a blank space to draw on";
   canvasItem.append(canvasItemTitle, canvasItemHint);
   moreMenu.appendChild(canvasItem);
+  const mutualItem = documentRef.createElement("button");
+  mutualItem.type = "button";
+  mutualItem.className = "wx-srv-more-item wx-srv-more-mutual";
+  mutualItem.setAttribute("role", "menuitem");
+  mutualItem.dataset["srvGestureBoundary"] = "";
+  const mutualTitle = documentRef.createElement("span");
+  mutualTitle.className = "wx-srv-more-item-title";
+  mutualTitle.textContent = "Mutual reveal";
+  const mutualHint = documentRef.createElement("span");
+  mutualHint.className = "wx-srv-more-item-hint";
+  mutualHint.textContent = "Seal two answers, open together";
+  mutualItem.append(mutualTitle, mutualHint);
+  moreMenu.appendChild(mutualItem);
   const wyrItem = documentRef.createElement("button");
   wyrItem.type = "button";
   wyrItem.className = "wx-srv-more-item wx-srv-more-wyr";
@@ -1835,6 +1850,14 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     }
   }
 
+  const mutual = createMutualReveal(documentRef, identity, () => currentSession,
+    () => hooks.lockNow("unauthorized"));
+  let animateMutual: number | null = null;
+  mutualItem.onclick = () => {
+    closeMoreMenu();
+    mutual.open();
+  };
+  element.appendChild(mutual.host);
   element.appendChild(replyBar);
   element.appendChild(unsentCards.element);
   element.appendChild(composer.element);
@@ -3503,7 +3526,12 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     time.textContent = formatTime(message.createdAt);
 
     let hasTranscribableVoice = false;
-    if (message.wyr !== undefined && message.wyr !== null) {
+    if (message.mutual?.answers) {
+      const result = makeSlip(documentRef, true);
+      paintPair(result, message.mutual, !embedded && message.seq === animateMutual);
+      bubble.classList.add("wx-srv-bubble-mutual");
+      bubble.appendChild(result);
+    } else if (message.wyr !== undefined && message.wyr !== null) {
       bubble.classList.add("wx-srv-bubble-wyr");
       bubble.appendChild(wyrCards.create(message));
     } else if (message.adventure !== undefined && message.adventure !== null) {
@@ -3705,7 +3733,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     pendingEchoes = pendingEchoes.filter((e) => nowMs - e.sentAt < ECHO_EXPIRY_MS);
     const allMessages = Array.from(confirmedBySeq.values()).sort((a, b) => a.seq - b.seq);
     const view = detachedView;
-    const messages = view === null ? allMessages : allMessages.filter((message) => message.seq <= view.high);
+    const messages = allMessages.filter((message) =>
+      message.mutual?.answers !== null && (view === null || message.seq <= view.high));
     const visibleEchoes =
       view === null ? pendingEchoes.filter((echo) => !confirmedClientIds.has(echo.clientId)) : [];
     const desiredNodes: HTMLElement[] = [];
@@ -3919,6 +3948,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   }
 
   function clearAfterWipe(): void {
+    mutual.reset();
     goodnight.stop();
     if (activeViewOnceViewer !== null) {
       activeViewOnceViewer.close();
@@ -4789,7 +4819,10 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           before === undefined ? { limit: HISTORY_PAGE_SIZE } : { before, limit: HISTORY_PAGE_SIZE },
         );
         if (requestGeneration !== contentGeneration) return null;
-        if (cursor === null) cursor = page.cursor;
+        if (cursor === null) {
+          cursor = page.cursor;
+          if (currentSession === session) mutual.receive(page.pendingMutual ?? null);
+        }
         for (const message of page.messages) {
           if (oldestSeqAtAttach === null || message.seq >= oldestSeqAtAttach) {
             refreshedMessages.set(message.seq, message);
@@ -4912,6 +4945,10 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       cookoutModeOptions = null;
       cookoutModesAsked = false;
       wyrTopics.close();
+      mutual.reset();
+      for (const value of messageList.querySelectorAll(".wx-mutual-scrub")) {
+        value.classList.remove("wx-mutual-scrub");
+      }
       currentSession = null;
       endWipeReconcile("abandoned");
       // §(4): a lock aborts an in-flight scroll-to-original, but the pending
@@ -4958,6 +4995,9 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           // An update to a message already on screen (a transcript, media finishing) is not an
           // arrival, so it never raises the "New messages" pill.
           const isArrival = !confirmedBySeq.has(event.message.seq);
+          if (event.message.mutual?.answers === null && !deletedSeqs.has(event.message.seq)) {
+            mutual.receive(event.message);
+          }
           // Older than anything held, or in a detached view's gap: taken in, it would make later
           // paging skip everything between. Its page brings it, as it is by then.
           if (isArrival && !belongsInHeldRange(event.message.seq)) {
@@ -4972,9 +5012,12 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           search.messageChanged(event.message);
           holidayBank.messageChanged(event.message);
           recipeBook.messageChanged(event.message);
+          animateMutual = isArrival && event.message.mutual?.answers ? event.message.seq : null;
           renderThreadList(
-            isArrival && event.message.sender !== "" && !identity.isMine(event.message.sender),
+            isArrival && event.message.mutual?.answers !== null &&
+              event.message.sender !== "" && !identity.isMine(event.message.sender),
           );
+          animateMutual = null;
           if (isArrival && !identity.isMine(event.message.sender) && event.message.wyrRef == null) {
             gameTabs.noteChatActivity();
           }
@@ -4993,6 +5036,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           return;
         }
         case "message_deleted":
+          mutual.deleted(event.seq);
           deletedSeqs.add(event.seq);
           contentRevision += 1;
           confirmedBySeq.delete(event.seq);
@@ -5046,6 +5090,10 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       adventureModel.reset();
       cookoutModel.reset();
       resetGames();
+      mutual.reset();
+      for (const value of messageList.querySelectorAll(".wx-mutual-scrub")) {
+        value.classList.remove("wx-mutual-scrub");
+      }
       currentSession = null;
       endWipeReconcile("abandoned");
       for (const controller of messageActionControllers.values()) controller.teardown();

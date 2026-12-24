@@ -183,6 +183,11 @@ Deep dives: [serving-and-overlay.md](serving-and-overlay.md),
 
 ### `wixy_server/livechat/` — the PIN-protected admin live chat ("Server" panel)
 
+[Mutual reveal](livechat.md#mutual-reveal) uses a cascading message anchor.
+`LiveChatStore.mutual` owns the two seats and consent window. `MutualSummary`
+is the only projection shared with history and the event stream.
+`server/mutualReveal.ts` owns the pinned controls and `mutualView.ts` paints the pair.
+
 spec/server-chat/00-brief.md. Entirely separate storage/routes/auth from everything else in
 this repo (Inv 40: never in the site repo, builds, publish, reports, or backups) — a
 human↔human messaging tool for admin users, disguised behind a "Server" nav tab. Deep dive:

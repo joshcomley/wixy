@@ -166,6 +166,26 @@ class DrawingSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class MutualSummary:
+    names: tuple[str, ...]
+    starter: str | None
+    deadline: float | None
+    answers: tuple[str, str] | None
+
+    def wire(self) -> JsonObject:
+        import time
+
+        now = time.time()
+        active = self.deadline is not None and self.deadline > now
+        return {
+            "names": list(self.names),
+            "starter": self.starter if active else None,
+            "remainingMs": round((self.deadline - now) * 1000) if active and self.deadline else 0,
+            "answers": list(self.answers) if self.answers else None,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class WyrSummary:
     """What a `Message` carries about its would-you-rather round — the `DrawingSummary`
     precedent: enough for a client to notice the round exists or moved state/rev and
@@ -556,6 +576,7 @@ class MessageRow:
     view_claim_email: str | None = None
     canvas: int = 0
     """1 for a canvas message (a blank drawing surface, no text/attachments), else 0."""
+    mutual: MutualSummary | None = None
     wyr: WyrSummary | None = None
     wyr_ref: int | None = None
     """The anchor seq of the game round (would-you-rather OR Adventure Time) this message was sent
@@ -883,6 +904,7 @@ def message_json(row: MessageRow, signer: MediaUrlSigner) -> JsonObject:
         "viewOnce": view_once,
         "canvas": bool(row.canvas),
         "drawings": [{"id": d.id, "rev": d.rev} for d in row.drawings],
+        **({"mutual": row.mutual.wire()} if row.mutual else {}),
         "wyr": ({"state": row.wyr.state, "rev": row.wyr.rev} if row.wyr is not None else None),
         "wyrRef": row.wyr_ref,
         "wyrRefKind": (row.wyr_ref_kind or "wyr") if row.wyr_ref is not None else None,

@@ -1,0 +1,181 @@
+import type { ServerIdentity } from "./identity";
+import type { ServerSession } from "./types";
+import { serverFetch, ServerLockedError } from "./api/http";
+import { deleteMessage, type Message } from "./api/messages";
+import { makeSlip, paintPair } from "./mutualView";
+
+/** Independent of the normal composer draft and of the history window. */
+export function createMutualReveal(
+  doc: Document, identity: ServerIdentity,
+  session: () => ServerSession | null, lock: () => void,
+) {
+  const host = doc.createElement("div");
+  host.className = "wx-mutual-host";
+  host.hidden = true;
+  host.dataset["srvGestureBoundary"] = "";
+  let current: Message | null = null;
+  let timer: number | undefined;
+  let version = 0;
+  let until = 0;
+  let draft = "";
+
+  function reset(): void {
+    version++;
+    window.clearInterval(timer);
+    host.hidden = true;
+    host.replaceChildren();
+    current = null;
+    draft = "";
+    until = 0;
+  }
+
+  function receive(message: Message | null): void {
+    if (!message?.mutual || message.mutual.answers !== null) {
+      reset();
+      return;
+    }
+    if (current && message.seq < current.seq) return;
+    current = message;
+    until = Date.now() + message.mutual.remainingMs;
+    if (message.mutual.names.some(n => identity.isMine(n))) draft = "";
+    draw();
+  }
+
+  async function submit(answer: string | null, cancel = false): Promise<void> {
+    const owner = session();
+    if (!owner) return;
+    const start = version;
+    const seq = current?.seq ?? null;
+    const error = host.querySelector<HTMLElement>('[role="alert"]')!;
+    error.textContent = "";
+    const controls = host.querySelectorAll("button,input");
+    controls.forEach(c => c.setAttribute("disabled", ""));
+    try {
+      if (cancel && seq !== null) {
+        await deleteMessage(owner, seq);
+        if (start === version) reset();
+        return;
+      }
+      const response = await serverFetch("/mutual", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seq, sender: identity.getName(), deviceId: identity.getDeviceId(), answer }),
+      }, owner);
+      if (response.status === 409) {
+        const fresh = await serverFetch("/mutual", { method: "GET" }, owner);
+        if (fresh.ok) {
+          const data = await fresh.json() as { message: Message | null };
+          if (start === version) {
+            receive(data.message);
+            const line = host.querySelector('[role="alert"]');
+            if (line) line.textContent = "Use the name and device that sealed your answer.";
+          }
+        } else throw new Error();
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const data = await response.json() as { message: Message | null };
+      // A newer stream update, wipe or lock always wins over an older POST.
+      if (start === version) receive(data.message);
+    } catch (e) {
+      if (owner !== session()) return;
+      if (e instanceof ServerLockedError) lock();
+      else if (start === version) {
+        controls.forEach(c => c.removeAttribute("disabled"));
+        error.textContent = "Couldn’t confirm that. Try again.";
+      }
+    }
+  }
+
+  function button(label: string, action: () => void): HTMLButtonElement {
+    const b = doc.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.onclick = action;
+    return b;
+  }
+
+  function draw(): void {
+    version++;
+    window.clearInterval(timer);
+    const pair = current?.mutual;
+    const names = pair?.names ?? [];
+    const mine = names.some(n => identity.isMine(n));
+    const root = makeSlip(doc);
+    const header = root.querySelector("header")!;
+    if (!current || mine) {
+      const close = button("Cancel", () => {
+        if (!current) reset();
+        else header.replaceChildren(button("Keep", draw), button("Delete pair", () => void submit(null, true)));
+      });
+      header.append(close);
+    }
+    if (pair) paintPair(root, pair);
+    if (!mine && names.length < 2) {
+      const form = doc.createElement("form");
+      const input = doc.createElement("input");
+      input.placeholder = "Your answer…";
+      input.setAttribute("aria-label", "Secret answer");
+      input.autocomplete = "off";
+      input.maxLength = 200;
+      input.required = true;
+      input.value = draft;
+      input.oninput = () => { draft = input.value; };
+      const seal = doc.createElement("button");
+      seal.textContent = "Seal";
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        if (input.value.trim()) void submit(input.value.trim());
+      };
+      form.append(input, seal);
+      root.append(form);
+    } else {
+      const footer = doc.createElement("footer");
+      const status = doc.createElement("span");
+      status.setAttribute("role", "status");
+      footer.append(status);
+      if (!mine) status.textContent = "Waiting for both players";
+      else if (names.length < 2) status.textContent = "Waiting for the other answer";
+      else {
+        const time = doc.createElement("time");
+        const reveal = button("Reveal", () => void submit(null));
+        footer.append(time, reveal);
+        const tick = () => {
+          const seconds = Math.ceil((until - Date.now()) / 1000);
+          const starter = pair?.starter;
+          if (!starter || seconds <= 0) {
+            window.clearInterval(timer);
+            time.hidden = true;
+            status.textContent = starter ? "Time’s up. Try again" : "Both sealed";
+            reveal.disabled = false;
+            reveal.textContent = "Reveal";
+          } else {
+            const ready = identity.isMine(starter);
+            if (!status.textContent) {
+              status.textContent = ready ? "Waiting for them" : starter + " tapped";
+              reveal.disabled = ready;
+              reveal.textContent = ready ? "Ready ✓" : "Reveal";
+            }
+            if (time.textContent !== seconds + "s") time.textContent = seconds + "s";
+          }
+        };
+        timer = window.setInterval(tick, 100);
+        tick();
+      }
+      root.append(footer);
+    }
+    const error = doc.createElement("div");
+    error.setAttribute("role", "alert");
+    root.append(error);
+    host.hidden = false;
+    host.replaceChildren(root);
+  }
+
+  return {
+    host, reset, receive,
+    open() {
+      if (host.hidden) draw();
+      host.querySelector<HTMLElement>("input,footer button")?.focus();
+    },
+    deleted(seq: number) { if (seq === current?.seq) reset(); },
+  };
+}

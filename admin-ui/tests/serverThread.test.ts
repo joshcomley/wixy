@@ -173,6 +173,61 @@ describe("mountServerThread", () => {
     vi.useRealTimers();
   });
 
+  it("mutual reveal stays below chat, expires, then scrubs just the live result", async () => {
+    vi.useFakeTimers();
+    const pair = { names: ["Josh", "Sam"], answers: null, remainingMs: 10_000, starter: "Josh" };
+    const pending = fakeMessage({ seq: 1, text: null, mutual: pair });
+    getHistory.mockResolvedValue(emptyHistory({
+      messages: [fakeMessage({ seq: 99 })], pendingMutual: pending, hasMore: true,
+    }));
+    const view = mountServerThread({ identity: fakeIdentity(), hooks: fakeHooks(), win: fakeWindow(), onSettings: vi.fn() });
+    await view.attach(SESSION);
+    const host = view.element.querySelector<HTMLElement>(".wx-mutual-host")!;
+    expect(host.querySelectorAll(".wx-mutual-sealed")).toHaveLength(2);
+    expect(host.querySelector("time")!.textContent).toBe("10s");
+    expect(host.querySelector("footer button")!.hasAttribute("disabled")).toBe(true);
+    view.handleStreamEvent({ type: "message", message: fakeMessage({ seq: 100, text: "ordinary" }) });
+    expect(host.hidden).toBe(false);
+    expect(view.element.querySelector(".wx-srv-message-list .wx-mutual")).toBeNull();
+    vi.advanceTimersByTime(10000);
+    expect(host.querySelector("footer button")!.hasAttribute("disabled")).toBe(false);
+    expect(host.textContent).toContain("Time’s up");
+    view.handleStreamEvent({ type: "message_updated", message: pending });
+    view.handleStreamEvent({ type: "message_deleted", seq: 1 });
+    const result = fakeMessage({ seq: 101, text: null, mutual: {
+      ...pair, answers: ["<b>Soup</b>", "Carbonara"], starter: null, remainingMs: 0,
+    }});
+    view.handleStreamEvent({ type: "message", message: result });
+    expect(host.hidden).toBe(true);
+    const values = view.element.querySelectorAll(".wx-mutual-scrub");
+    expect(Array.from(values, v => v.textContent)).toEqual(result.mutual!.answers);
+    expect(values[0]!.children).toHaveLength(0);
+    view.detach();
+    getHistory.mockResolvedValue(emptyHistory({ messages: [result] }));
+    await view.attach(SESSION);
+    expect(view.element.querySelector(".wx-mutual-scrub")).toBeNull();
+    view.teardown();
+  });
+
+  it("mutual reveal uses a separate draft and destroys it on lock", async () => {
+    getHistory.mockResolvedValue(emptyHistory());
+    const view = mountServerThread({ identity: fakeIdentity(), hooks: fakeHooks(), win: fakeWindow(), onSettings: vi.fn() });
+    await view.attach(SESSION);
+    const root = view.element;
+    const chat = root.querySelector("textarea")!;
+    chat.value = "ordinary";
+    root.querySelector<HTMLButtonElement>(".wx-srv-more-button")!.click();
+    root.querySelector<HTMLButtonElement>(".wx-srv-more-mutual")!.click();
+    const answer = root.querySelector<HTMLInputElement>(".wx-mutual input")!;
+    answer.value = "secret";
+    answer.dispatchEvent(new Event("input"));
+    expect(chat.value).toBe("ordinary");
+    view.detach();
+    expect(root.querySelector(".wx-mutual input")).toBeNull();
+    view.teardown();
+  });
+
+
   it("attach() reloads history on reattach to refresh signed media URLs", async () => {
     getHistory
       .mockResolvedValueOnce(emptyHistory({ cursor: 42 }))

@@ -91,6 +91,7 @@ from wixy_server.livechat.store import (
     DrawingPointsOutOfBoundsError,
     LiveChatStore,
     MessageNotFoundError,
+    MutualConflict,
     UnusableAttachmentError,
     WyrBadStateError,
     WyrNotPlayerError,
@@ -529,7 +530,11 @@ async def get_history(
         return store.list_messages(before=before, limit=limit)
 
     messages, has_more, cursor = await anyio.to_thread.run_sync(_list)
+    # The placeholder can be older than the first page. Read AFTER the cursor
+    # snapshot so a racing change is also covered by replay from that cursor.
+    pending = await anyio.to_thread.run_sync(store.active_mutual) if before is None else None
     return {
+        **({"pendingMutual": message_json(pending, signer)} if pending else {}),
         "messages": [message_json(m, signer) for m in messages],
         "hasMore": has_more,
         "cursor": cursor,
@@ -1336,6 +1341,50 @@ async def get_message_drawings(seq: int, request: Request) -> JsonObject:
 # ordinary `message_updated` events and erases with the message (Inv 54). Mutations answer with
 # the viewer's filtered view; the other player's pick/guess never leaves the server before both
 # press Reveal (`wyr_game.wyr_view_json`).
+
+
+class MutualMove(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    sender: str
+    deviceId: str
+    seq: int | None
+    answer: str | None
+
+
+@router.get("/mutual", response_model=None)
+async def active_mutual(request: Request) -> JsonObject:
+    auth = await require_server_token(request)
+    store: LiveChatStore = request.app.state.livechat_store
+    message = await anyio.to_thread.run_sync(store.active_mutual)
+    signer = MediaSigner.for_auth(request.app.state.livechat_secret, auth)
+    return {"message": message_json(message, signer) if message else None}
+
+
+@router.post("/mutual", response_model=None)
+async def mutual_move(request: Request, body: MutualMove) -> JSONResponse:
+    auth = await require_server_token(request)
+    sender = body.sender.strip()
+    answer = body.answer.strip() if body.answer is not None else None
+    if not _valid_sender(sender) or not 8 <= len(body.deviceId) <= 64:
+        return _invalid("Invalid player")
+    if body.seq is not None and not 0 < body.seq <= _SQLITE_MAX_INTEGER:
+        return _invalid("Invalid round")
+    if answer is not None and (not 1 <= len(answer) <= 200 or not answer.isprintable()):
+        return _invalid("Use 1–200 visible characters")
+    store: LiveChatStore = request.app.state.livechat_store
+    notifier: LiveChatNotifier = request.app.state.livechat_notifier
+    player = (sender, body.deviceId, auth.email)
+    try:
+        seq = await anyio.to_thread.run_sync(
+            lambda: store.mutual(player, answer=answer, seq=body.seq)
+        )
+    except MutualConflict:
+        return JSONResponse(status_code=409, content={"error": "mutual_conflict"})
+    notifier.publish()
+    rows = await anyio.to_thread.run_sync(store.get_messages, [seq])
+    signer = MediaSigner.for_auth(request.app.state.livechat_secret, auth)
+    return JSONResponse(content={"message": message_json(rows[0], signer) if rows else None})
 
 
 class CreateWyrIn(BaseModel):

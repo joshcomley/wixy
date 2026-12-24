@@ -30,6 +30,7 @@
    too once that parcel merges (Integration rules for DM: a trivial
    additive merge). */
 @import "./server/chat.css";
+@import "./server/mutualReveal.css";
 
 :root {
   color-scheme: light;
