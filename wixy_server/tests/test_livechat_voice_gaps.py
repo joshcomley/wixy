@@ -568,15 +568,24 @@ def _decode_live_webm(ffmpeg: str, webm: bytes) -> bytes:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("live", [False, True], ids=["saved", "live"])
+@pytest.mark.parametrize(
+    ("bidirectional", "hole_ms"),
+    [(False, 0), (True, 0), (True, 80), (True, 5000)],
+    ids=["early-4ms", "bidirectional-7ms", "bidirectional-80ms-hole", "bidirectional-5s-hole"],
+)
 async def test_packet_jitter_does_not_punch_holes_in_continuous_audio(
-    tmp_path: Path, live: bool
+    tmp_path: Path, live: bool, bidirectional: bool, hole_ms: int
 ) -> None:
     ffmpeg = shutil.which("ffmpeg")
     ffprobe = shutil.which("ffprobe")
     assert ffmpeg is not None and ffprobe is not None
     src = tmp_path / "jitter.webm"
-    # Like a browser delivering 60 ms Opus packets. Alternate on-time and 4 ms early
-    # timestamps without removing a single sample from the tone.
+    # Like a browser delivering 60 ms Opus packets, vary timestamps without removing
+    # a single sample. The second pattern starts at -7 ms and moves between -7 and
+    # +7 ms in steps of at most 7 ms, so an initial timestamp can be 14 ms away from
+    # a later one even though each packet is within 7 ms of its ideal position. For
+    # the hole cases, additionally delay every packet from index 17 onwards.
+    timestamp_offset = "336*(1-abs(mod(max(N-1,0),4)-2))" if bidirectional else "-192*mod(N,2)"
     subprocess.run(
         [
             ffmpeg,
@@ -591,7 +600,7 @@ async def test_packet_jitter_does_not_punch_holes_in_continuous_audio(
             "-frame_duration",
             "60",
             "-bsf:a",
-            "setts=pts='PTS-192*mod(N,2)'",
+            f"setts=pts='PTS+({timestamp_offset})+{hole_ms * 48}*gte(N,17)'",
             str(src),
         ],
         check=True,
@@ -623,8 +632,16 @@ async def test_packet_jitter_does_not_punch_holes_in_continuous_audio(
     # Each interior millisecond contains a full cycle. Ignore codec priming and tail padding.
     samples = array("h", pcm)
     ms = live_voice.RATE // 1000
-    assert len(samples) > 1800 * ms
-    assert min(max(samples[i : i + ms]) for i in range(100 * ms, 1800 * ms, ms)) > 1000
+    assert abs(len(samples) / ms - (2000 + hole_ms)) < 60
+    if hole_ms:
+        # N=17 arrives around 1.02 s. Check inside the actual hole, allowing for
+        # codec padding/rounding at its edges, as well as continuous audio on both sides.
+        assert max(abs(sample) for sample in samples[1045 * ms : (990 + hole_ms) * ms]) < 1000
+        audible_spans = [(100, 900), (1200 + hole_ms, 1800 + hole_ms)]
+    else:
+        audible_spans = [(100, 1800)]
+    for start, end in audible_spans:
+        assert min(max(samples[i : i + ms]) for i in range(start * ms, end * ms, ms)) > 1000
 
 
 @pytest.mark.anyio
