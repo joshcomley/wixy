@@ -382,11 +382,14 @@ describe("Cupcake's gift", () => {
     const textarea = view.element.querySelector<HTMLTextAreaElement>("textarea")!;
     const send = view.element.querySelector<HTMLButtonElement>(".wx-chat-send-button")!;
     textarea.value = "giftygifty";
+    // Wait for each send and its already-registered UI handler. Response.json() takes
+    // a different number of microtasks across Node versions.
     send.click();
-    await flush();
+    await sendMessage.mock.results[0]!.value;
     send.click();
-    await flush();
+    await sendMessage.mock.results[1]!.value;
     expect(post).toHaveBeenCalledTimes(2);
+    expect(sendMessage.mock.calls[1]![1].clientId).toBe(sendMessage.mock.calls[0]![1].clientId);
     expect(view.element.querySelector(".wx-srv-gift-button")).toBeTruthy();
     expect(gift()).toBeUndefined();
   });
