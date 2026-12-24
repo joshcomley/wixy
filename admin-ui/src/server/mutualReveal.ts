@@ -146,6 +146,7 @@ export function createMutualReveal(
         return;
       }
       const form = doc.createElement("form");
+      const input = doc.createElement("input");
       if (!pair) {
         const label = doc.createElement("label");
         label.className = "wx-mutual-prompt";
@@ -157,11 +158,15 @@ export function createMutualReveal(
         topic.placeholder = "e.g. Dinner tonight";
         topic.autocomplete = "off";
         topic.enterKeyHint = "next";
+        topic.onkeydown = (event) => {
+          if (event.key !== "Enter" || event.isComposing) return;
+          event.preventDefault();
+          input.focus();
+        };
         topic.oninput = () => topic.setCustomValidity("");
         label.append(hint, topic);
         form.append(label);
       }
-      const input = doc.createElement("input");
       input.className = "wx-mutual-answer";
       input.placeholder = "Your answer…";
       input.setAttribute("aria-label", "Secret answer");

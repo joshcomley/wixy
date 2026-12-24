@@ -154,6 +154,36 @@ describe("mutual reveal lifecycle", () => {
 describe("optional mutual title", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("moves from the title to the answer on Enter without sealing a filled answer", () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const view = createMutualReveal(document, identity, () => session, vi.fn(), () => false);
+    document.body.append(view.host);
+    try {
+      view.open();
+      const answer = view.host.querySelector<HTMLInputElement>(".wx-mutual-answer")!;
+      answer.value = "Soup";
+      const title = view.host.querySelector<HTMLInputElement>(".wx-mutual-title-input")!;
+      title.focus();
+      title.value = "Dinner";
+      const composing = new KeyboardEvent("keydown", {
+        key: "Enter", bubbles: true, cancelable: true, isComposing: true,
+      });
+      expect(title.dispatchEvent(composing)).toBe(true);
+      expect(document.activeElement).toBe(title);
+      const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      // jsdom does not perform the browser's implicit submit on Enter.
+      if (title.dispatchEvent(enter)) title.form!.querySelector("button")!.click();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(answer);
+      expect(answer.value).toBe("Soup");
+      expect(title.value).toBe("Dinner");
+    } finally {
+      view.reset();
+      view.host.remove();
+    }
+  });
+
   it.each(["   ", "  Dinner tonight?  "])("sends only a non-empty title on creation (%s)", async title => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ message: pending(7, "Sam") })));
     vi.stubGlobal("fetch", fetchMock);

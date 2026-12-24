@@ -24,6 +24,16 @@ test("mutual reveal follows each screen's theme from typing through the result",
     await title.fill("Dinner tonight?");
     const input = dark.getByLabel("Secret answer");
     await input.fill("Soup");
+    // Returning to the title with a filled answer must not implicitly submit.
+    const seals: string[] = [];
+    a.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/server/mutual")) seals.push(request.url());
+    });
+    await title.press("Enter");
+    await expect(input).toBeFocused({ timeout: 1500 });
+    await expect(input).toHaveValue("Soup");
+    await expect(title).toHaveValue("Dinner tonight?");
+    expect(seals).toHaveLength(0);
     expect(await brightness(dark)).toBeLessThan(80);
     expect(await brightness(input)).toBeLessThan(80);
     await a.emulateMedia({ colorScheme: "light" });
