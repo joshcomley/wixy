@@ -11,6 +11,7 @@ import type { Message } from "./api/messages";
 import type { ServerSession } from "./types";
 
 export type ServerStreamEvent =
+  | { readonly type: "gift_open"; readonly seq: number }
   | { readonly type: "message"; readonly message: Message }
   | { readonly type: "message_updated"; readonly message: Message }
   /** spec/server-chat/07-live-drawing.md §4: another screen's stroke while it is being drawn.
@@ -101,6 +102,10 @@ export function mapSseEvent(frame: SseFrame): ServerStreamEvent | null {
       }
       case "wiped":
         return { type: "wiped" };
+      case "gift_open": {
+        const { seq } = JSON.parse(frame.data) as { seq: number };
+        return frame.id === null && Number.isSafeInteger(seq) && seq > 0 ? { type: "gift_open", seq } : null;
+      }
       case "drawing_live": {
         const parsed = parseLiveFrame(JSON.parse(frame.data));
         return parsed === null ? null : { type: "drawing_live", frame: parsed };

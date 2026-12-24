@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HistoryPage, Message } from "../../src/server/api/messages";
 import type { ServerIdentity } from "../../src/server/identity";
+import { mapSseEvent } from "../../src/server/stream";
 import { resetGoodnightCooldown } from "../../src/server/goodnight";
 import { mountServerThread, type ServerThreadView } from "../../src/server/thread";
 import type { LockHooks, ServerSession } from "../../src/server/types";
@@ -256,5 +257,85 @@ describe("good-night teardown", () => {
     view.teardown();
     expect(document.querySelector("canvas")).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("Cupcake's gift", () => {
+  const gift = () => document.querySelector("dialog.wx-srv-gift > div")?.shadowRoot;
+  const greeting = "You are amazing, #CasualChristmasReminder";
+  const arrival = (seq = 4) => view.handleStreamEvent({ type: "message", message: message(seq, "giftygifty", "Cupcake") });
+
+  beforeEach(() => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("opens for Bubble, relays one tap and keeps replays local", async () => {
+    await mount([], "Bubble");
+    const post = vi.fn().mockResolvedValue(new Response("{}"));
+    vi.stubGlobal("fetch", post);
+    arrival();
+    const root = gift()!;
+    expect(root.querySelector("#note")?.textContent).toBe("");
+    root.querySelector<HTMLElement>("#open")!.click();
+    expect(root.querySelector("#note")?.textContent).toBe(greeting);
+    expect(root.querySelectorAll("#walls > g")).toHaveLength(4);
+    expect(post).toHaveBeenCalledWith("/api/admin/server/gift/open", expect.objectContaining({ body: '{"seq":4}' }));
+    root.querySelector<HTMLElement>("#replay")!.click();
+    expect(root.querySelector("#note")?.textContent).toBe("");
+    root.querySelector<HTMLElement>("#open")!.click();
+    expect(post).toHaveBeenCalledTimes(1);
+    view.handleStreamEvent({ type: "message_deleted", seq: 4 });
+    expect(gift()).toBeUndefined();
+  });
+
+  it("shows the confirmed sender the same gift and waits for the matching live cue", async () => {
+    await mount();
+    await sendAs("Cupcake", "Gifty-Gifty");
+    const root = gift()!;
+    expect(root.querySelector<HTMLButtonElement>("#open")?.hidden).toBe(true);
+    view.handleStreamEvent({ type: "gift_open", seq: 49 });
+    expect(root.querySelector("#note")?.textContent).toBe("");
+    view.handleStreamEvent({ type: "gift_open", seq: 50 });
+    expect(root.querySelector("#note")?.textContent).toBe(greeting);
+    root.querySelector<HTMLElement>("#close")!.click();
+    arrival(50);
+    view.handleStreamEvent({ type: "gift_open", seq: 50 });
+    expect(gift()).toBeUndefined();
+  });
+
+  it("leaves history tappable, skips stale, updated and unrelated messages and closes on lock", async () => {
+    await mount([message(1, " giftygifty ", " CUPCAKE ")], "Bubble");
+    view.handleStreamEvent({ type: "message_updated", message: message(2, "giftygifty", "Cupcake") });
+    view.handleStreamEvent({ type: "message", message: message(3, "giftygifty", "Cupcake", 121) });
+    view.handleStreamEvent({ type: "message", message: message(5, "giftygifty") });
+    view.handleStreamEvent({ type: "message", message: message(6, "explain giftygifty", "Cupcake") });
+    expect(gift()).toBeUndefined();
+    view.element.querySelector<HTMLElement>(".wx-srv-gift-button")!.click();
+    expect(gift()).toBeTruthy();
+    view.detach();
+    expect(gift()).toBeUndefined();
+  });
+
+  it("closes on wipe", async () => {
+    await mount([], "Bubble");
+    arrival();
+    expect(gift()).toBeTruthy();
+    view.handleStreamEvent({ type: "wiped" });
+    expect(gift()).toBeUndefined();
+  });
+
+  it("only accepts id-less live cues with safe positive integers", () => {
+    const frame = { event: "gift_open", id: null, data: '{"seq":42}' };
+    expect(mapSseEvent(frame)).toEqual({ type: "gift_open", seq: 42 });
+    expect(mapSseEvent({ ...frame, id: 1 })).toBeNull();
+    for (const seq of [false, 0, -1, "42", 2 ** 53]) {
+      expect(mapSseEvent({ ...frame, data: JSON.stringify({ seq }) })).toBeNull();
+    }
   });
 });

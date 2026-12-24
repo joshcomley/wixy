@@ -40,6 +40,7 @@ import {
   type TranscribeAnswer,
 } from "./api/messages";
 import { mountTeasePreview, type TeasePreviewHandle } from "./teasePreview";
+import { createGiftController } from "./gift";
 import { createGoodnightController, type GoodnightController } from "./goodnight";
 import { mountViewOnceViewer, type ViewOnceViewerHandle } from "./viewOnceViewer";
 import {
@@ -678,6 +679,9 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   element.insertBefore(drawingLayer.toolbar, threadWrap);
   const lightbox: Lightbox = mountLightbox();
   let currentSession: ServerSession | null = null;
+  const gift = createGiftController(
+    documentRef, () => identity.getName(), () => currentSession, () => hooks.lockNow("unauthorized"),
+  );
   // Would-you-rather: the model holds each round's viewer-filtered view; the cards draw it.
   const wyrModel: WyrModel = createWyrModel({
     session: () => currentSession,
@@ -3676,7 +3680,10 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         bubble.appendChild(card);
       }
     } else {
-      if (message.text !== null && message.text !== "") {
+      const giftButton = embedded ? null : gift.button(message);
+      if (giftButton) {
+        bubble.appendChild(giftButton);
+      } else if (message.text !== null && message.text !== "") {
         const textEl = documentRef.createElement("div");
         textEl.className = messageTextClass(message.text, message.attachments.length === 0);
         renderServerMarkdownInto(textEl, message.text, documentRef, true);
@@ -3946,6 +3953,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     deletedSeqs.add(message.seq);
     inFlightDeletes.add(message.seq);
     confirmedBySeq.delete(message.seq);
+    gift.close(message.seq);
     links.messageDeleted(message.seq);
     search.messageDeleted(message.seq);
     // spec 07 §6: its drawings go with it at once, in place (a failed delete restores the
@@ -4001,6 +4009,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
 
   function clearAfterWipe(): void {
     mutual.reset();
+    gift.close();
     goodnight.stop();
     if (activeViewOnceViewer !== null) {
       activeViewOnceViewer.close();
@@ -4809,6 +4818,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           addConfirmed(result.message);
           renderThreadList();
           gameFloat.noteSent(result.message.wyrRef ?? null);
+          if (currentSession === session && !deletedSeqs.has(result.message.seq)) gift.noteMessage(result.message);
           // Her own good night plays the scene on her screen as she sends it.
           goodnight.noteMessage({
             sender: result.message.sender,
@@ -5033,6 +5043,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       // stay registered and come back on the next unlock).
       liveVoiceHub.detach();
       lightbox.teardown();
+      gift.close();
       goodnight.stop();
       if (activeViewOnceViewer !== null) {
         activeViewOnceViewer.close();
@@ -5084,6 +5095,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           // A live good night (never a history load, an update or a system row): the pixel-art
           // night scene. The controller decides whose good night counts, freshness and cool-down.
           if (event.type === "message" && isArrival && event.message.sender !== "") {
+            if (!deletedSeqs.has(event.message.seq)) gift.noteMessage(event.message);
             goodnight.noteMessage({
               sender: event.message.sender,
               text: event.message.text,
@@ -5092,7 +5104,11 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           }
           return;
         }
+        case "gift_open":
+          gift.received(event.seq);
+          return;
         case "message_deleted":
+          gift.close(event.seq);
           mutual.deleted(event.seq);
           deletedSeqs.add(event.seq);
           contentRevision += 1;
@@ -5189,6 +5205,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       modeMenu.dispose();
       observer?.disconnect();
       lightbox.teardown();
+      gift.close();
       goodnight.stop();
       if (activeViewOnceViewer !== null) {
         activeViewOnceViewer.close();
