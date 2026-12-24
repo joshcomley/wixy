@@ -4991,9 +4991,10 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       // sending bubble. Confirmed and expired echoes are hidden by renderThreadList.
       const targets = new Set([pendingReply?.seq, gift.activeSeq]);
       const echoTargets = new Map<string, number>();
-      const nowMs = now();
+      const needsAnchor = (echo: PendingEcho) =>
+        now() - echo.sentAt < ECHO_EXPIRY_MS && !confirmedClientIds.has(echo.clientId);
       for (const echo of pendingEchoes) {
-        if (echo.replyTo && nowMs - echo.sentAt < ECHO_EXPIRY_MS && !confirmedClientIds.has(echo.clientId)) {
+        if (echo.replyTo && needsAnchor(echo)) {
           echoTargets.set(echo.clientId, echo.replyTo.seq);
         }
       }
@@ -5021,6 +5022,14 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       // Verify older anchors without loading the intervening history.
       for (const target of targets) {
         if (target === undefined || retainedSeqsAtAttach.has(target) || refreshedMessages.has(target)) continue;
+        // A previous lookup can outlast the echo or its send response.
+        if (
+          target !== pendingReply?.seq &&
+          target !== gift.activeSeq &&
+          !pendingEchoes.some((echo) =>
+            echo.replyTo?.seq === target && echoTargets.get(echo.clientId) === target && needsAnchor(echo)
+          )
+        ) continue;
         const page = await getHistory(session, { around: target, limit: 1 });
         if (epoch !== refreshEpoch || session !== currentSession || requestGeneration !== contentGeneration) return null;
         if (!page.messages.some((message) => message.seq === target)) {

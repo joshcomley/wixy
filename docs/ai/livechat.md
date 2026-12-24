@@ -2541,7 +2541,8 @@ showing it. A superseded refresh cannot apply its old rows. If verification fail
 confirmation stays hidden until history or live delivery can recover the message.
 A missing older anchor also clears any pending reply and blocks stale quotes.
 If a reply is still sending, renewal removes its deleted quote while preserving the
-reply text. Only a still-visible, unconfirmed reply needs an older target lookup.
+reply text. Before each older lookup, renewal checks that the composer, an open
+gift or a still-visible, unconfirmed reply needs the target.
 Once the gift is verified, the thread prefers the message it already holds so an
 older response cannot undo a live reaction or restore a removed quote.
 
