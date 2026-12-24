@@ -37,31 +37,36 @@ const MIN_ROOM_PX = 160;
 
 export function placeMenu(input: MenuPlacementInput): MenuPlacement {
   const { area, message, press, menu, align } = input;
-  let clearTop = Math.max(message.top, area.top);
-  let clearBottom = Math.min(message.bottom, area.bottom);
+  // A keyboard or viewport pan can move the whole message or the original press out of view.
+  const clampY = (y: number): number => Math.min(area.bottom, Math.max(area.top, y));
+  let clearTop = clampY(message.top);
+  let clearBottom = clampY(message.bottom);
   const room = (): { above: number; below: number } => ({
     above: clearTop - GAP_PX - (area.top + GAP_PX),
     below: area.bottom - GAP_PX - (clearBottom + GAP_PX),
   });
   let { above, below } = room();
   if (above < menu.height && below < menu.height) {
-    const top = Math.max(area.top + GAP_PX, Math.min(clearTop, area.bottom - GAP_PX - menu.height));
     const left = message.left - GAP_PX - menu.width;
     const right = message.right + GAP_PX;
-    if (top + menu.height <= area.bottom - GAP_PX) {
-      const fitsLeft = left >= area.left + GAP_PX;
-      const fitsRight = right + menu.width <= area.right - GAP_PX;
-      if (fitsLeft || fitsRight) {
-        return { left: fitsLeft && (align === "left" || !fitsRight) ? left : right, top, maxHeight: null };
-      }
+    const fitsLeft = left >= area.left + GAP_PX;
+    const fitsRight = right + menu.width <= area.right - GAP_PX;
+    const available = area.bottom - area.top - 2 * GAP_PX;
+    if (available > 0 && (fitsLeft || fitsRight)) {
+      const height = Math.min(available, menu.height);
+      return {
+        left: fitsLeft && (align === "left" || !fitsRight) ? left : right,
+        top: Math.max(area.top + GAP_PX, Math.min(clearTop, area.bottom - GAP_PX - height)),
+        maxHeight: height < menu.height ? height : null,
+      };
     }
   }
   if (Math.max(above, below) < Math.min(menu.height, MIN_ROOM_PX)) {
     // The message fills the screen. Cover some of it, but never the place that was pressed; with
     // no press, keep its first line in view.
     const y = press?.y ?? clearTop;
-    clearTop = Math.max(area.top, y - FINGER_PX);
-    clearBottom = Math.min(area.bottom, y + FINGER_PX);
+    clearTop = clampY(y - FINGER_PX);
+    clearBottom = clampY(y + FINGER_PX);
     ({ above, below } = room());
   }
   const goBelow = below >= menu.height || (above < menu.height && below >= above);

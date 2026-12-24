@@ -32,12 +32,32 @@ describe("placeMenu", () => {
     expect(placement.top + 200).toBeLessThanOrEqual(592);
     expect(placement.maxHeight).toBeNull();
   });
+
+  it("scrolls beside a tall message when the side fits a shorter menu", () => {
+    const placed = place(50, 270, {
+      area: { left: 0, top: 40, right: 1024, bottom: 280 },
+      message: { left: 300, top: 50, right: 570, bottom: 270 },
+      press: { x: 400, y: 150 },
+    });
+    expect(placed.left + MENU.width <= 300 || placed.left >= 570).toBe(true);
+    expect(placed.top).toBeGreaterThanOrEqual(48);
+    expect(placed.bottom).toBeLessThanOrEqual(272);
+    expect(placed.maxHeight).toBe(224);
+  });
   it("goes under a message that has room below it", () => {
     expect(place(150, 190)).toMatchObject({ top: 198, maxHeight: null });
   });
 
   it("goes above the newest message, whose room is all above", () => {
     expect(place(740, 780)).toMatchObject({ bottom: 732, maxHeight: null });
+  });
+
+  it("stays on screen when the visual viewport moves entirely away from the message", () => {
+    for (const [top, bottom] of [[-350, -300], [1100, 1150]] as const) {
+      const placed = place(top, bottom);
+      expect(placed.top).toBeGreaterThanOrEqual(PHONE.top + 8);
+      expect(placed.bottom).toBeLessThanOrEqual(PHONE.bottom - 8);
+    }
   });
 
   it("never covers a message anywhere on the screen, nor leaves the area", () => {

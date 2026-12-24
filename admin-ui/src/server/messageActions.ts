@@ -485,6 +485,7 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     menu.hidden = true;
     confirmation.hidden = true;
     infoPane.hidden = true;
+    copyError.hidden = true;
     actions.hidden = false;
     fullPicker.hidden = true;
     backdrop.hidden = true;
@@ -509,6 +510,9 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
 
   function open(at: { readonly x: number; readonly y: number } | null): void {
     if (!menu.hidden) return; // a long press can arrive twice: our own timer and the browser's
+    // Another message's menu is waiting for the finger that opened it, so this is a second finger.
+    // (`isPrimary` cannot tell: it is always false on a `contextmenu`.)
+    if (documentRef.querySelector(`.${ARMING_CLASS}`) !== null) return;
     openedAt = at;
     quote = deps.selectedQuote?.(message) ?? null;
     reply.textContent = quote === null ? "Reply" : "Reply to selection";
@@ -609,16 +613,20 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     copy.className = "wx-srv-message-action-copy";
     copy.textContent = "Copy text";
     copy.setAttribute("role", "menuitem");
+    const showCopyError = (text: string): void => {
+      if (menu.hidden) return;
+      copyError.textContent = text;
+      copyError.hidden = false;
+      place();
+    };
     copy.addEventListener("click", () => {
       const clipboard = win.navigator.clipboard;
       if (clipboard === undefined) {
-        copyError.textContent = "Copying isn't available on this device.";
-        copyError.hidden = false;
+        showCopyError("Copying isn't available on this device.");
         return;
       }
       void clipboard.writeText(message.text ?? "").then(close).catch(() => {
-        copyError.textContent = "Couldn't copy the message.";
-        copyError.hidden = false;
+        showCopyError("Couldn't copy the message.");
       });
     });
     actions.appendChild(copy);
@@ -856,7 +864,10 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     update(next: Message): void {
       message = next;
       syncPicker();
-      if (!infoPane.hidden) renderInfo();
+      if (!infoPane.hidden) {
+        renderInfo();
+        place();
+      }
     },
     teardown(): void {
       close();

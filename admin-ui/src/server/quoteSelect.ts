@@ -6,7 +6,7 @@
 // phone's own hold-and-drag selection works as well.
 
 import type { Message } from "./api/messages";
-import { quoteRangeOf, sliceQuote, type QuoteRange } from "./quoteRange";
+import { quoteRangeOf, type QuoteRange } from "./quoteRange";
 
 export const SELECTING_CLASS = "wx-srv-bubble-selecting";
 const TEXT_SELECTOR = ".wx-srv-bubble-text";
@@ -242,7 +242,12 @@ export function mountQuoteSelect(deps: QuoteSelectDeps): QuoteSelect {
   copyButton.addEventListener("click", () => {
     const found = selected();
     if (found === null) return;
-    const text = sliceQuote(found.message.text ?? "", found.quote);
+    const selection = doc.getSelection()!;
+    const original = selection.getRangeAt(0);
+    const clipped = found.range.compareBoundaryPoints(Range.START_TO_START, original) !== 0 ||
+      found.range.compareBoundaryPoints(Range.END_TO_END, original) !== 0;
+    // The browser preserves the visual line breaks for a selection already inside the message text.
+    const text = (clipped ? found.range.toString() : selection.toString()).trim();
     const clipboard = win.navigator.clipboard as Clipboard | undefined;
     const failed = (): void => {
       copyButton.textContent = "Couldn't copy";
