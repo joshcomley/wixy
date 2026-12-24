@@ -176,8 +176,8 @@ class TestReplyToSendContract:
                 client, headers, client_id="client-target-part", text="original message"
             ).json()["message"]
 
-            def post(client_id: str, quote: Any) -> httpx.Response:
-                response: httpx.Response = client.post(
+            def post(client_id: str, quote: Any) -> Any:
+                return client.post(
                     "/api/admin/server/messages",
                     headers=headers,
                     json={
@@ -189,7 +189,6 @@ class TestReplyToSendContract:
                         "replyQuote": quote,
                     },
                 )
-                return response
 
             sent = post("client-reply-part", {"start": 9, "end": 16})
             assert sent.status_code == 201
