@@ -2772,6 +2772,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       message = { ...message, replyTo: null };
     }
     confirmedBySeq.set(message.seq, message);
+    gift.observe(message);
     if (message.sender !== "" && !identity.isMine(message.sender) && message.seq > partnerSeq) {
       partnerSeq = message.seq;
       partnerName = message.sender;
@@ -4924,6 +4925,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         // the newer event cursor, or those events would be skipped on resume.
         for (const seq of retainedSeqsAtAttach) {
           if (seq >= oldestSeqAtAttach && !refreshedMessages.has(seq)) {
+            // A send or page read started before the deletion may still resolve.
+            deletedSeqs.add(seq);
             confirmedBySeq.delete(seq);
             gift.close(seq);
           }
@@ -4942,17 +4945,16 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           setPendingReply(null);
         }
       }
-      // Replying to a message in a detached view, which has since been left: its target is no longer
-      // held, so the refresh above can't say whether it survived. Ask.
-      if (
-        pendingReply !== null &&
-        !retainedSeqsAtAttach.has(pendingReply.seq) &&
-        !refreshedMessages.has(pendingReply.seq)
-      ) {
-        const target = pendingReply.seq;
+      // Leaving a detached view can drop a reply target or an open gift outside the
+      // refreshed range. Check the anchor without loading the intervening history.
+      for (const target of new Set([pendingReply?.seq, gift.activeSeq])) {
+        if (target === undefined || retainedSeqsAtAttach.has(target) || refreshedMessages.has(target)) continue;
         const page = await getHistory(session, { around: target, limit: 1 });
         if (requestGeneration !== contentGeneration) return null;
-        if (!page.messages.some((message) => message.seq === target)) setPendingReply(null);
+        if (!page.messages.some((message) => message.seq === target)) {
+          if (pendingReply?.seq === target) setPendingReply(null);
+          gift.close(target);
+        }
       }
       for (const message of refreshedMessages.values()) addConfirmed(message);
       historyLoaded = true;

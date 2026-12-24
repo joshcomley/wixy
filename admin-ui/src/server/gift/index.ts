@@ -25,6 +25,7 @@ export function createGiftController(
   lock: () => void,
 ) {
   let active: { seq: number; scene: GiftScene; watching: boolean } | null = null;
+  let newestGift = 0;
   let lastArrival = 0;
 
   function participant(): string | null {
@@ -72,8 +73,16 @@ export function createGiftController(
   }
 
   return {
+    get activeSeq(): number | undefined {
+      return active?.seq;
+    },
+    observe(message: Message): void {
+      // A history refresh can see a newer gift before an older send resolves.
+      if (isGift(message)) newestGift = Math.max(newestGift, message.seq);
+    },
     noteMessage(message: Message): void {
-      if (!isGift(message) || message.seq <= lastArrival || !session()) return;
+      // The same send can appear in history before its own confirmation.
+      if (message.seq < newestGift || message.seq <= lastArrival || !session() || !isGift(message)) return;
       lastArrival = message.seq;
       if (Date.now() / 1000 - message.createdAt <= 120) show(message.seq, true);
     },

@@ -2532,6 +2532,9 @@ active. Lock, teardown, wipe and deletion remove the scene.
 The newest live gift takes precedence. Manual openings stay local, and retry responses
 with HTTP 200 cannot start a scene. Silent renewal preserves the scene, uses the new
 token for a live tap and closes the scene if the refreshed history drops its message.
+For a gift opened from an older stretch of history, renewal checks that message directly.
+A delayed confirmation cannot restore a deleted message or open a gift older than the
+newest one already seen in history.
 
 Bubble’s first tap on a live gift opens the scene locally and sends the message number to `POST server/gift/open`.
 Cupcake’s matching scene listens for the temporary `gift_open` signal. Display names are UI
