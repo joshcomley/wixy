@@ -510,10 +510,10 @@ describe("Cupcake's gift", () => {
     expect(view.element.querySelector(".wx-srv-echo .wx-srv-quote")?.textContent).toContain("giftygifty");
   });
 
-  function startReply(): void {
+  function startReply(response: Promise<{ ok: true; message: Message }> = new Promise(() => {})): void {
     view.element.querySelector<HTMLElement>(".wx-srv-message-actions-trigger")!.click();
     view.element.querySelector<HTMLElement>(".wx-srv-message-action-reply")!.click();
-    sendMessage.mockReturnValue(new Promise(() => {}));
+    sendMessage.mockReturnValue(response);
     view.element.querySelector<HTMLTextAreaElement>("textarea")!.value = "Look";
     view.element.querySelector<HTMLButtonElement>(".wx-chat-send-button")!.click();
     expect(view.element.querySelector(".wx-srv-echo .wx-srv-quote")).toBeTruthy();
@@ -540,12 +540,52 @@ describe("Cupcake's gift", () => {
     },
   );
 
-  async function jumpToGift(target: Message): Promise<void> {
+  it.each(["confirmed", "expired", "pending"])("rechecks a reply after another lookup (%s)", async (state) => {
+    const first = message(4, "giftygifty", "Cupcake");
+    const second = message(8, "gifty-gifty", "Cupcake");
+    const latest = [first, second].map((target, index) => ({
+      ...message(100 + index, "Look"),
+      replyTo: { seq: target.seq, sender: target.sender, text: target.text!, truncated: false, media: null },
+    }));
+    await mount(latest, "Bubble");
+    await jumpToGift(first);
+    let confirm!: (result: { ok: true; message: Message }) => void;
+    startReply(new Promise((resolve) => { confirm = resolve; }));
+    const sent = { ...message(102, "Look"), clientId: sendMessage.mock.calls[0]![1].clientId, replyTo: latest[0]!.replyTo };
+    await jumpToGift(second, 1);
+    view.element.querySelector<HTMLElement>(".wx-srv-message-actions-trigger")!.click();
+    view.element.querySelector<HTMLElement>(".wx-srv-message-action-reply")!.click();
+
+    let finish!: (result: HistoryPage) => void;
+    getHistory.mockClear();
+    getHistory.mockResolvedValueOnce(page(latest)).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const renewed = { ...SESSION, token: "renewed" };
+    const refresh = view.attach(renewed);
+    await flush();
+    expect(getHistory).toHaveBeenLastCalledWith(renewed, { around: second.seq, limit: 1 });
+    if (state === "confirmed") confirm({ ok: true, message: sent });
+    else if (state === "expired") vi.setSystemTime(Date.now() + 31_000);
+    await vi.advanceTimersByTimeAsync(0);
+    getHistory.mockResolvedValueOnce(page([first]));
+    finish(page([second]));
+    await refresh;
+    expect(view.element.querySelector<HTMLElement>(".wx-srv-reply-bar")!.hidden).toBe(false);
+    if (state === "pending") {
+      expect(getHistory).toHaveBeenCalledTimes(3);
+      expect(getHistory).toHaveBeenLastCalledWith(renewed, { around: first.seq, limit: 1 });
+      expect(view.element.querySelector(".wx-srv-echo .wx-srv-quote")?.textContent).toContain("giftygifty");
+    } else {
+      expect(view.element.querySelector(".wx-srv-echo")).toBeNull();
+      expect(getHistory).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  async function jumpToGift(target: Message, quoteIndex = 0): Promise<void> {
     const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
     try {
       getHistory.mockResolvedValueOnce({ ...page([target]), hasNewer: true });
-      view.element.querySelector<HTMLElement>(".wx-srv-quote")!.click();
+      view.element.querySelectorAll<HTMLElement>(".wx-srv-quote")[quoteIndex]!.click();
       await flush();
     } finally {
       if (previous) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previous);
