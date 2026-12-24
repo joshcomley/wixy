@@ -24,7 +24,7 @@ export function createGiftController(
   session: () => ServerSession | null,
   lock: () => void,
 ) {
-  let active: { seq: number; scene: GiftScene } | null = null;
+  let active: { seq: number; scene: GiftScene; watching: boolean } | null = null;
   let lastArrival = 0;
 
   function participant(): string | null {
@@ -52,19 +52,23 @@ export function createGiftController(
 
   function show(seq: number, live: boolean): void {
     const name = participant();
-    const current = session();
-    if (!current || !name || active) return;
+    if (!session() || !name || (active && !live)) return;
+    // A new live delivery takes precedence. The earlier gift stays on its message.
+    active?.scene.close();
+    const watching = live && name === "cupcake";
     const scene = showGift(
       doc,
-      live && name === "cupcake",
+      watching,
       () => {
-        if (name === "bubble" && session() === current) void relay(seq, current);
+        // Detach closes the scene. A silent renewal keeps it open with a new token.
+        const current = session();
+        if (live && name === "bubble" && current) void relay(seq, current);
       },
       () => {
         active = null;
       },
     );
-    active = { seq, scene };
+    active = { seq, scene, watching };
   }
 
   return {
@@ -83,7 +87,7 @@ export function createGiftController(
       return button;
     },
     received(seq: number): void {
-      if (active?.seq === seq && participant() === "cupcake") active.scene.reveal();
+      if (active?.seq === seq && active.watching && participant() === "cupcake") active.scene.reveal();
     },
     close(seq?: number): void {
       if (seq === undefined || seq === active?.seq) active?.scene.close();

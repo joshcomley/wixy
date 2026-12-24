@@ -679,6 +679,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   element.insertBefore(drawingLayer.toolbar, threadWrap);
   const lightbox: Lightbox = mountLightbox();
   let currentSession: ServerSession | null = null;
+  // A silent token renewal keeps this visit alive. A lock ends it.
+  let detachEpoch = 0;
   const gift = createGiftController(
     documentRef, () => identity.getName(), () => currentSession, () => hooks.lockNow("unauthorized"),
   );
@@ -4752,6 +4754,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   function send(): void {
     if (currentSession === null) return;
     const session = currentSession;
+    const sendEpoch = detachEpoch;
     const requestGeneration = contentGeneration;
     // Lift the text and attachments out and clear the box at once: the optimistic echo below
     // already says "sending...", so the input itself never needs a busy state. It is never
@@ -4818,7 +4821,9 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           addConfirmed(result.message);
           renderThreadList();
           gameFloat.noteSent(result.message.wyrRef ?? null);
-          if (currentSession === session && !deletedSeqs.has(result.message.seq)) gift.noteMessage(result.message);
+          if (!result.replayed && sendEpoch === detachEpoch && !deletedSeqs.has(result.message.seq)) {
+            gift.noteMessage(result.message);
+          }
           // Her own good night plays the scene on her screen as she sends it.
           goodnight.noteMessage({
             sender: result.message.sender,
@@ -4918,7 +4923,10 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         // page. Drop retained rows in the refreshed range before returning
         // the newer event cursor, or those events would be skipped on resume.
         for (const seq of retainedSeqsAtAttach) {
-          if (seq >= oldestSeqAtAttach && !refreshedMessages.has(seq)) confirmedBySeq.delete(seq);
+          if (seq >= oldestSeqAtAttach && !refreshedMessages.has(seq)) {
+            confirmedBySeq.delete(seq);
+            gift.close(seq);
+          }
         }
         // Audit F3: a pending (not-yet-sent) reply's target is chosen from an
         // already-loaded, already-rendered bubble, so it was necessarily in
@@ -4977,6 +4985,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     setCallLive(live: boolean): void { element.classList.toggle("wx-srv-call-live", live); },
     attach,
     detach(): void {
+      detachEpoch += 1;
       revealToken += 1;
       element.classList.remove("wx-srv-call-live");
       stopTranscriptionProbe();

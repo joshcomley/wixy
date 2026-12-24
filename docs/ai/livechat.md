@@ -2525,10 +2525,15 @@ See [the gift brief](../../spec/server-chat/gifty.md). In the private thread, a 
 `giftygifty` or `gifty-gifty` message from Cupcake shows the gift for Cupcake and Bubble.
 `server/gift/index.ts` checks the display names, full text and two-minute freshness window.
 History offers a button without starting the scene. The ordinary message remains in the store.
-The scene uses local SVG and canvas artwork and respects reduced motion. Normal idle lock stays
+The scene uses a hand-drawn SVG gift with soft red wrapping, a yellow bow,
+a canvas winter backdrop and a reduced-motion option. Normal idle lock stays
 active. Lock, teardown, wipe and deletion remove the scene.
 
-Bubble’s first tap opens the scene locally and sends the message number to `POST server/gift/open`.
+The newest live gift takes precedence. Manual openings stay local, and retry responses
+with HTTP 200 cannot start a scene. Silent renewal preserves the scene, uses the new
+token for a live tap and closes the scene if the refreshed history drops its message.
+
+Bubble’s first tap on a live gift opens the scene locally and sends the message number to `POST server/gift/open`.
 Cupcake’s matching scene listens for the temporary `gift_open` signal. Display names are UI
 conventions. Any unlocked participant can submit a cue, which cannot launch a scene or change
 a message. A lost cue leaves Cupcake able to close the scene and use the message button.
