@@ -8,6 +8,7 @@ import { makeSlip, paintPair } from "./mutualView";
 export function createMutualReveal(
   doc: Document, identity: ServerIdentity,
   session: () => ServerSession | null, lock: () => void,
+  isDeleted: (seq: number) => boolean,
 ) {
   const host = doc.createElement("div");
   host.className = "wx-mutual-host";
@@ -34,6 +35,12 @@ export function createMutualReveal(
       reset();
       return;
     }
+    // The first seal's POST can arrive after its anchor's deletion event,
+    // even when this view has never learned the anchor's seq before.
+    if (isDeleted(message.seq)) {
+      if (current === null) reset();
+      return;
+    }
     if (current && message.seq < current.seq) return;
     current = message;
     until = Date.now() + message.mutual.remainingMs;
@@ -53,7 +60,7 @@ export function createMutualReveal(
     try {
       if (cancel && seq !== null) {
         await deleteMessage(owner, seq);
-        if (start === version) reset();
+        if (owner === session() && start === version) reset();
         return;
       }
       const response = await serverFetch("/mutual", {
@@ -64,7 +71,7 @@ export function createMutualReveal(
         const fresh = await serverFetch("/mutual", { method: "GET" }, owner);
         if (fresh.ok) {
           const data = await fresh.json() as { message: Message | null };
-          if (start === version) {
+          if (owner === session() && start === version) {
             receive(data.message);
             const line = host.querySelector('[role="alert"]');
             if (line) line.textContent = "Use the name and device that sealed your answer.";
@@ -75,7 +82,7 @@ export function createMutualReveal(
       if (!response.ok) throw new Error();
       const data = await response.json() as { message: Message | null };
       // A newer stream update, wipe or lock always wins over an older POST.
-      if (start === version) receive(data.message);
+      if (owner === session() && start === version) receive(data.message);
     } catch (e) {
       if (owner !== session()) return;
       if (e instanceof ServerLockedError) lock();
@@ -102,29 +109,50 @@ export function createMutualReveal(
     const mine = names.some(n => identity.isMine(n));
     const root = makeSlip(doc);
     const header = root.querySelector("header")!;
-    if (!current || mine) {
-      const close = button("Cancel", () => {
-        if (!current) reset();
-        else header.replaceChildren(button("Keep", draw), button("Delete pair", () => void submit(null, true)));
-      });
-      header.append(close);
-    }
+    const close = button("Cancel", () => {
+      if (!current) reset();
+      else header.replaceChildren(button("Keep", draw), button("Delete pair", () => void submit(null, true)));
+    });
+    header.append(close);
     if (pair) paintPair(root, pair);
     if (!mine && names.length < 2) {
+      const existingInput = host.querySelector("input");
+      const existingForm = existingInput?.form;
+      if (existingInput && !existingInput.disabled && existingForm && doc.activeElement === existingInput) {
+        // Update the slip around the live input so a partner's seal does not
+        // interrupt typing, selection or the mobile keyboard.
+        const previousRoot = existingForm.parentElement!;
+        previousRoot.querySelector("header")!.replaceWith(header);
+        previousRoot.querySelector(".wx-mutual-pair")?.remove();
+        const pairList = root.querySelector(".wx-mutual-pair");
+        if (pairList) existingForm.before(pairList);
+        previousRoot.querySelector('[role="alert"]')!.textContent = "";
+        return;
+      }
       const form = doc.createElement("form");
       const input = doc.createElement("input");
       input.placeholder = "Your answer…";
       input.setAttribute("aria-label", "Secret answer");
       input.autocomplete = "off";
-      input.maxLength = 200;
       input.required = true;
       input.value = draft;
-      input.oninput = () => { draft = input.value; };
+      input.oninput = () => {
+        draft = input.value;
+        input.setCustomValidity("");
+      };
       const seal = doc.createElement("button");
       seal.textContent = "Seal";
       form.onsubmit = (e) => {
         e.preventDefault();
-        if (input.value.trim()) void submit(input.value.trim());
+        const answer = input.value.trim();
+        // Count Unicode code points, as the server does. HTML maxlength counts
+        // UTF-16 code units and would truncate valid answers containing emoji.
+        if (!answer || Array.from(answer).length > 200) {
+          input.setCustomValidity("Use 1–200 characters.");
+          input.reportValidity();
+          return;
+        }
+        void submit(answer);
       };
       form.append(input, seal);
       root.append(form);

@@ -1392,8 +1392,12 @@ async def mutual_move(request: Request, body: MutualMove) -> JSONResponse:
         return _invalid("Invalid player")
     if body.seq is not None and not 0 < body.seq <= _SQLITE_MAX_INTEGER:
         return _invalid("Invalid round")
-    if answer is not None and (not 1 <= len(answer) <= 200 or not answer.isprintable()):
-        return _invalid("Use 1–200 visible characters")
+    if answer is not None and (
+        not 1 <= len(answer) <= 200
+        or _CONTROL_CHAR_RE.search(answer) is not None
+        or has_unpaired_surrogate(answer)
+    ):
+        return _invalid("Use 1–200 characters without control characters")
     store: LiveChatStore = request.app.state.livechat_store
     notifier: LiveChatNotifier = request.app.state.livechat_notifier
     player = (sender, body.deviceId, auth.email)
