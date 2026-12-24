@@ -39,52 +39,43 @@ button:focus-visible,#open:focus-visible ~ .action span{outline:2px solid #fff6c
 <div class="stage">
 <div class="to">For <i>Bubble</i><div class="small">From Cupcake</div></div>
 <svg viewBox="-200 -250 400 500" aria-hidden="true">
-<defs>
-<linearGradient id="red" x2=".8" y2="1"><stop stop-color="#ff5253"/><stop offset=".48" stop-color="#de1231"/><stop offset="1" stop-color="#950520"/></linearGradient>
-<linearGradient id="shade" x2=".6" y2="1"><stop stop-color="#c11336"/><stop offset="1" stop-color="#650d26"/></linearGradient>
-<linearGradient id="gold"><stop stop-color="#9e480c"/><stop offset=".1" stop-color="#ffc95c"/><stop offset=".26" stop-color="#fff2a0"/><stop offset=".53" stop-color="#ffcd56"/><stop offset=".87" stop-color="#de821f"/><stop offset="1" stop-color="#ffe486"/></linearGradient>
-<linearGradient id="satin" x2=".24" y2="1"><stop stop-color="#fff8b9"/><stop offset=".14" stop-color="#ffde73"/><stop offset=".35" stop-color="#ed932a"/><stop offset=".57" stop-color="#ffda66"/><stop offset=".72" stop-color="#fff4a3"/><stop offset="1" stop-color="#bf5b0c"/></linearGradient>
-<linearGradient id="fold" x2=".3" y2="1"><stop stop-color="#55200c"/><stop offset=".52" stop-color="#ba4d06"/><stop offset="1" stop-color="#ffbc39"/></linearGradient>
-<path id="star" d="M0-10Q1-1 7 0Q1 1 0 10Q-1 1-7 0Q-1-1 0-10Z"/>
-<pattern id="print" width="47" height="49" patternUnits="userSpaceOnUse" fill="#ffe4a2">
-<use href="#star" transform="translate(10 12) scale(.73)"/><use href="#star" transform="translate(35 36) scale(.4)"/>
-<circle cx="14" cy="39" r="1.2"/><circle cx="38" cy="10" r="1"/>
-<path d="M25 21h8m-4-4v8m-3-7 6 6m0-6-6 6" stroke="#fff7ce" stroke-width=".9"/></pattern>
-<g id="loop">
-<path d="M0 5C-34-1-76-48-81-17C-86 14-34 18 0 12" fill="url(#fold)"/>
-<path d="M2-2C-18-28-49-58-70-42Q-83-32-81-15C-76-38-34 10 0 11Z" fill="url(#satin)" stroke="#ffe38c" stroke-width="1.2"/>
-<path d="M-81-16C-80 4-38 13-1 9L-1 15C-45 20-83 11-81-16" fill="url(#satin)"/>
-<path d="M-4 7Q-15-7-44-21Q-24-16-4 7" fill="#ad4b11"/>
-</g>
-</defs>
-<ellipse id="shadow" cy="151" rx="102" ry="8" fill="#000c1e" opacity=".65" style="filter:blur(6px)"/>
-<g id="parcel">
+<defs id="pens">
+<filter id="pen" x="-15%" y="-20%" width="130%" height="140%" color-interpolation-filters="sRGB">
+<feTurbulence type="fractalNoise" baseFrequency=".031" numOctaves="3" seed="5" result="grain"/>
+<feDisplacementMap in="SourceGraphic" in2="grain" scale="5.4" xChannelSelector="R" yChannelSelector="G"/>
+</filter></defs>
+<ellipse id="shadow" cy="151" rx="98" ry="7" fill="#000c1e" opacity=".55" style="filter:blur(7px)"/>
+<g filter="url(#pen)" id="parcel" stroke="#31222a" stroke-linejoin="round" stroke-linecap="round" stroke-width="3.05">
 <g id="walls"></g>
 <g id="lid">
-<path d="M-126-64 54-36 126-84-54-112Z" fill="#ff5860" stroke="#ff9891" stroke-linejoin="round"/>
-<path d="M-126-64 54-36V-9L-126-37Z" fill="url(#red)" stroke="#ff7170"/>
-<path d="M54-36 126-84V-57L54-9Z" fill="url(#shade)"/>
-<g id="bands">
-<path d="M-54-53 18-101 54-95-18-47Z M-100-81-73-99 107-71 80-53Z" fill="url(#satin)"/>
-<path d="M-54-53-18-47V-20L-54-26Z" fill="url(#gold)"/>
-<path d="M80-53 107-71V-44L80-26Z" fill="url(#satin)"/>
+<path fill="url(#pink)" d="M-128-66 Q-87-92-57-111 L9-99 76-92 126-84 52-35Z"/>
+<path fill="url(#red)" d="M-127-67 Q-93-58-49-55 L12-46 Q40-42 55-37L54-6 Q15-15-20-19 L-94-32 -129-36Z"/>
+<path fill="url(#wine)" d="M54-37 Q95-65 126-84 L128-55 Q93-35 54-6Z"/>
+<g id="bands" fill="url(#yellow)">
+<path d="M-101-82 Q-20-72 82-55 L104-69 Q28-79-78-98Z"/>
+<path d="M-52-54 L18-101 48-96 Q9-65-19-50Z"/>
+<path d="M-53-55 L-19-50 -18-19 -56-25Z"/>
+<path d="M81-54 L104-69 106-42 80-25Z"/>
 </g>
-<path d="M-126-64 54-36 126-84" stroke="#ffdd98" fill="none" opacity=".8"/>
 <g id="bow" transform="translate(0 -79)">
-<path d="M4 1Q-32-1-68 33T-98 78L-76 65-65 84Q-63 40 4 9" fill="url(#satin)"/>
-<path d="M2 2C61-10 33 52 86 50L76 33 96 25C54 34 56-19 2 2" fill="url(#gold)"/>
-<use href="#loop"/><use href="#loop" transform="scale(-.94 1.07) rotate(-3)"/>
-<rect x="-14" y="-10" width="29" height="29" rx="9" fill="url(#gold)" stroke="#ce7720" transform="rotate(8)"/>
+<path fill="url(#yellow)" d="M-9 1 Q-39-3-60 24 Q-73 43-94 37 L-85 51-92 64 Q-58 63-45 41 Q-21 11-6 16Z"/>
+<path fill="url(#yellow)" d="M7-2 Q33-7 56 10 Q69 24 87 17 L82 30 97 39 Q63 48 41 29 Q21 11 6 16Z"/>
+<path fill="url(#yellow)" fill-rule="evenodd" d="M3 4 C-16-24-49-61-71-49 C-97-36-85-4-65 5 Q-46 17-7 12Z M-20 0 Q-55-43-66-32 C-79-19-60 0-20 0Z"/>
+<path fill="url(#yellow)" fill-rule="evenodd" d="M0-1 Q28-58 57-50 C87-44 84-7 57 6 Q38 16 4 11Z M16 0 Q46-45 57-34 C73-20 48 0 16 0Z"/>
+<path fill="url(#yellow)" d="M-15-9 Q-7-15 10-9 Q16 2 10 16 Q-3 21-17 12Z"/>
+<path fill="none" d="M-11-3l1 9 M5 9l-2 6 M-42 19l-13 15 M51 26l8 4" stroke-width="2"/>
 </g>
 </g>
 <g id="tag">
-<path d="M-3-68Q28-59 18-14" stroke="#fddd8f" stroke-width="2" fill="none"/>
-<g transform="translate(18 -14) rotate(18)">
-<path d="M-9-5H9L19 6V49H-19V6Z" fill="#72051c" opacity=".5" transform="translate(2 4)"/>
-<path d="M-9-5H9L19 6V49H-19V6Z" fill="#fff1cc" stroke="#e9bf78"/>
-<circle r="3" cy="3" fill="#8d3b1b" stroke="#dea444" stroke-width="2"/>
-<path d="M0 37C-25 21-6 13 0 22C6 13 25 21 0 37" fill="#cf1733"/>
+<path d="M-6-64 Q36-41 16-15" stroke-width="2.4" fill="none"/>
+<g transform="translate(16 -15) rotate(14)">
+<path d="M-9-6 L10-5 21 7 19 52 Q2 51-21 53 L-20 8Z" fill="#fff5d8" stroke-width="2.7"/>
+<circle r="3" cy="3" fill="#e3a446" stroke-width="2"/>
+<path d="M1 40 C-24 24-8 12 0 23 C11 8 23 22 1 40Z" fill="url(#red)" stroke-width="2.1"/>
 </g></g></g>
+<g id="rays" fill="none" stroke="#ffd778" stroke-linecap="round" stroke-width="3.5" transform="translate(0 -5)">
+<path d="M-116-97l-16-19 M-102-105l-4-15 M-131-84l-21-8 M120-102l9-13 M132-94l15-10 M139-79l19-3"/>
+</g>
 </svg>
 <div id="note" class="note" aria-atomic="true" aria-live="polite"></div>
 <button id="open" aria-label="Unwrap the gift from Cupcake"></button>

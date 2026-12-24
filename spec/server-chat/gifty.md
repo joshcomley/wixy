@@ -8,13 +8,17 @@ Match Cupcake and the whole trimmed text `giftygifty` case-insensitively. Accept
 Cupcake and Bubble display names. Display names are a presentation convention.
 Keep the original message as the anchor. Offer a gift button there so someone
 who missed the live scene can open it later. History, edits, stale catch-up,
-duplicates and system messages never launch the scene automatically.
+duplicates (including a send retry answered with HTTP 200) and system messages
+never launch the scene automatically. A newer live gift replaces an open one,
+including an in-progress reveal. Either can be revisited from its message.
+Manual openings never send or receive a live cue.
 
 ## Scene
 
-Use the interactive Previews design (“For Bubble • Tap to unwrap”). Render a floating,
-gently jiggling red box in a snowy forest, remove its gold ribbon, lift the lid,
-fold all four faces out about the base and lift the exact greeting into view.
+Use the approved “For Bubble • Softer wrapping” drawing with uneven pen outlines,
+soft red marker fill, a yellow bow and a heart tag. Float the present in a snowy
+forest with a gentle jiggle, remove the ribbon, lift the lid, fold all four faces
+out about the base and lift the exact greeting into view.
 
 > You are amazing, #CasualChristmasReminder
 

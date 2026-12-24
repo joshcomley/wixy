@@ -330,6 +330,98 @@ describe("Cupcake's gift", () => {
     expect(gift()).toBeUndefined();
   });
 
+  it("gift lifecycle keeps a history opening local on both screens", async () => {
+    await mount([message(4, "giftygifty", "Cupcake")], "Bubble");
+    const post = vi.fn().mockResolvedValue(new Response("{}"));
+    vi.stubGlobal("fetch", post);
+    view.element.querySelector<HTMLElement>(".wx-srv-gift-button")!.click();
+    gift()!.querySelector<HTMLElement>("#open")!.click();
+    expect(gift()!.querySelector("#note")?.textContent).toBe(greeting);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("gift lifecycle ignores a late cue on a manually reopened gift", async () => {
+    await mount();
+    arrival();
+    gift()!.querySelector<HTMLElement>("#close")!.click();
+    view.element.querySelector<HTMLElement>(".wx-srv-gift-button")!.click();
+    view.handleStreamEvent({ type: "gift_open", seq: 4 });
+    expect(gift()!.querySelector("#note")?.textContent).toBe("");
+  });
+
+  it("gift lifecycle relays the first live tap with the renewed token", async () => {
+    await mount([], "Bubble");
+    arrival();
+    getHistory.mockResolvedValue(page([message(4, "giftygifty", "Cupcake")]));
+    await view.attach({ ...SESSION, token: "renewed" });
+    await flush();
+    const post = vi.fn().mockResolvedValue(new Response("{}"));
+    vi.stubGlobal("fetch", post);
+    gift()!.querySelector<HTMLElement>("#open")!.click();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(new Headers(post.mock.calls[0]![1].headers).get("X-Wixy-Server-Token")).toBe("renewed");
+  });
+
+  it("gift lifecycle closes a deleted gift when renewal refreshes history", async () => {
+    await mount();
+    arrival();
+    await view.attach({ ...SESSION, token: "renewed" });
+    expect(gift()).toBeUndefined();
+  });
+
+  it("gift lifecycle does not launch on a replayed send after a lost response", async () => {
+    await mount();
+    const api = await vi.importActual<typeof import("../../src/server/api/messages")>(
+      "../../src/server/api/messages",
+    );
+    sendMessage.mockImplementation(api.sendMessage);
+    const post = vi.fn()
+      .mockRejectedValueOnce(new Error("lost response"))
+      .mockResolvedValueOnce(Response.json({ message: message(50, "giftygifty", "Cupcake") }, { status: 200 }));
+    vi.stubGlobal("fetch", post);
+    const textarea = view.element.querySelector<HTMLTextAreaElement>("textarea")!;
+    const send = view.element.querySelector<HTMLButtonElement>(".wx-chat-send-button")!;
+    textarea.value = "giftygifty";
+    // Wait for each send and its already-registered UI handler. Response.json() takes
+    // a different number of microtasks across Node versions.
+    send.click();
+    await sendMessage.mock.results[0]!.value;
+    send.click();
+    await sendMessage.mock.results[1]!.value;
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(sendMessage.mock.calls[1]![1].clientId).toBe(sendMessage.mock.calls[0]![1].clientId);
+    expect(view.element.querySelector(".wx-srv-gift-button")).toBeTruthy();
+    expect(gift()).toBeUndefined();
+  });
+
+  it("gift lifecycle shows the newest live gift while an earlier one is open", async () => {
+    await mount([], "Bubble");
+    const post = vi.fn().mockResolvedValue(new Response("{}"));
+    vi.stubGlobal("fetch", post);
+    arrival(4);
+    const earlier = gift()!;
+    arrival(5);
+    expect(gift()).not.toBe(earlier);
+    expect(document.querySelectorAll("dialog.wx-srv-gift")).toHaveLength(1);
+    expect(view.element.querySelectorAll(".wx-srv-gift-button")).toHaveLength(2);
+    view.handleStreamEvent({ type: "message_deleted", seq: 4 });
+    gift()!.querySelector<HTMLElement>("#open")!.click();
+    expect(post).toHaveBeenCalledWith("/api/admin/server/gift/open", expect.objectContaining({ body: '{"seq":5}' }));
+    expect(view.element.querySelectorAll(".wx-srv-gift-button")).toHaveLength(1);
+  });
+
+  it("gift lifecycle accepts a new send confirmed across silent renewal", async () => {
+    await mount();
+    let confirm!: (result: { ok: true; message: Message }) => void;
+    sendMessage.mockReturnValue(new Promise((resolve) => { confirm = resolve; }));
+    view.element.querySelector<HTMLTextAreaElement>("textarea")!.value = "giftygifty";
+    view.element.querySelector<HTMLButtonElement>(".wx-chat-send-button")!.click();
+    await view.attach({ ...SESSION, token: "renewed" });
+    confirm({ ok: true, message: message(50, "giftygifty", "Cupcake") });
+    await flush();
+    expect(gift()?.querySelector("#prompt")?.textContent).toContain("Waiting for Bubble");
+  });
+
   it("only accepts id-less live cues with safe positive integers", () => {
     const frame = { event: "gift_open", id: null, data: '{"seq":42}' };
     expect(mapSseEvent(frame)).toEqual({ type: "gift_open", seq: 42 });

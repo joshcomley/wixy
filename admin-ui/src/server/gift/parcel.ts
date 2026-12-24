@@ -10,26 +10,54 @@ export function createParcel(root: ShadowRoot) {
   function tf(node: Element, s: string) {
     node.setAttribute("transform", s);
   }
-  // Project the four horizontal edges and each face's outward direction.
+  // A fixed seed keeps the same marker strokes on both screens and on replay.
+  let penSeed = 231;
+  function random() {
+    penSeed = (penSeed * 16807) % 2147483647;
+    return penSeed / 2147483647;
+  }
+  function marker(id: string, paper: string, ink: string, angle: number) {
+    let strokes = "";
+    for (let y = -6; y < 220; y += 4 + random() * 3.6) {
+      const width = 4.2 + random() * 4.6;
+      const dark = 0.48 + random() * 0.46;
+      const d = 3 + random() * 13;
+      strokes += `<path d="M-10 ${y} Q51 ${y - d} 95 ${y + 1} T227 ${y - 3}" stroke="${ink}" stroke-opacity="${dark}" stroke-width="${width}"/>`;
+      if (random() > 0.48)
+        strokes += `<path d="M${random() * 115} ${y - 2}l${70 * random() + 13} ${random() * 5 - 3}" stroke="#fff4d3" stroke-opacity=".36" stroke-width="1.35"/>`;
+    }
+    $("pens").insertAdjacentHTML(
+      "beforeend",
+      `<pattern id="${id}" width="210" height="210" patternUnits="userSpaceOnUse" patternTransform="rotate(${angle})"><rect width="210" height="210" fill="${paper}"/><g fill="none" stroke-linecap="round" opacity="${id === "yellow" ? 1 : 0.16}">${strokes}</g></pattern>`,
+    );
+  }
+  marker("red", "#f75d57", "#ee393c", -51);
+  marker("pink", "#ff8073", "#ff5c50", -29);
+  marker("wine", "#d7424a", "#c22536", -63);
+  marker("yellow", "#fff6ac", "#ffbd20", -47);
+  marker("paper", "#ffdeb0", "#ffc986", -43);
+  // Project each side around its bottom edge, back faces first.
   const faces = (
     [
-      [-52, 35, 172, 27, 49, -32, 0],
       [-120, 80, 68, -45, -123, -19, 0.045],
+      [-52, 35, 172, 27, 49, -32, 0],
       [52, 107, 68, -45, 123, 19, 0.09],
       [-120, 80, 172, 27, -49, 32, 0.135],
     ] as const
   ).map(([x, y, dx, dy, px, py, delay], i) => {
-    const node = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    const node = root.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "g");
     const w = i % 2 === 0 ? 94 : 172;
-    node.innerHTML = `<rect y="-124" width="${w}" height="124" fill="url(#${w === 94 ? "shade" : "red"})" stroke="#ff8274"/>
- <rect y="-124" width="${w}" height="124" fill="url(#print)" opacity=".8"/>
- <rect y="-124" width="${w}" height="16" fill="#520015" opacity=".4"/>
- <rect x="${(w - 35) / 2}" y="-124" width="35" height="124" fill="url(#gold)"/>
- <rect y="-124" width="${w}" height="124" fill="url(#red)" stroke="#ffd488" stroke-width="1.8"/>`;
+    const panel = `M-1-122 Q${w * 0.3}-119 ${w * 0.53}-123 L${w + 1}-125 Q${w - 2}-70 ${w + 1} 1 Q${w * 0.65}-2 ${w * 0.43} 1 L-2 2 Q2-49-1-122Z`;
+    const bandPath = `M${w / 2 - 17}-123 q22 2 35-1 l-2 53 4 72 q-18-3-37 0 l1-41 -3-31Z`;
+    node.innerHTML = `<path d="${panel}" fill="url(#${w === 94 ? "wine" : "red"})"/>
+ <path stroke-width="1.6" fill="none" d="M3-118l-1 23 M6-3l18 1 M${w - 4}-30l3 35"/>
+ <path stroke="none" d="M0-118L${w}-119v12Q65-103 0-113Z" fill="#6e2435"/>
+ <path d="${bandPath}" fill="url(#yellow)"/>
+ <path d="${panel}" fill="url(#paper)" stroke-width="3.6"/>`;
     $("walls").append(node);
-    const shadow = node.children[2] as SVGRectElement;
-    const ribbon = node.children[3] as SVGRectElement;
-    const inside = node.children[4] as SVGRectElement;
+    const shadow = node.children[2] as SVGPathElement;
+    const ribbon = node.children[3] as SVGPathElement;
+    const inside = node.children[4] as SVGPathElement;
     return (s: number) => {
       const a = (ease((s - 0.73 - delay) / 0.56) * Math.PI) / 2;
       const u = (-px * Math.sin(a)) / 124,
@@ -46,9 +74,10 @@ export function createParcel(root: ShadowRoot) {
   });
   $("walls").insertAdjacentHTML(
     "afterbegin",
-    '<path d="M-120 80 52 107 120 62-52 35Z" fill="#a61f26" stroke="#ffb557"/>',
+    '<path d="M-120 80 52 107 120 62-52 35Z" fill="url(#paper)" stroke="#31222a"/>',
   );
   return function animateBox(t: number, s: number) {
+    $("rays").style.opacity = String((0.6 + 0.38 * Math.sin(t * 4)) * (1 - ease(s / 0.26)));
     const settle = ease(s / 0.25),
       fold = ease((s - 0.52) / 0.94),
       pop = ease(s / 0.49),

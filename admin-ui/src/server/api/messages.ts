@@ -175,7 +175,7 @@ export interface SendMessageInput {
 }
 
 export type SendMessageResult =
-  | { readonly ok: true; readonly message: Message }
+  | { readonly ok: true; readonly message: Message; readonly replayed?: true }
   | { readonly ok: false; readonly kind: "invalid"; readonly detail: string }
   /** Any other 4xx except the transient 408/429: the server has judged this exact
    * payload and will judge it the same way again, so a retry cannot succeed. */
@@ -217,7 +217,10 @@ export async function sendMessage(
   }
   if (response.status === 201 || response.status === 200) {
     const body = (await response.json()) as { message: Message };
-    return { ok: true, message: body.message };
+    // A repeated client ID returns the existing message with 200.
+    return response.status === 200
+      ? { ok: true, message: body.message, replayed: true }
+      : { ok: true, message: body.message };
   }
   if (response.status === 422) {
     const body = (await response.json().catch(() => null)) as { detail?: string } | null;
