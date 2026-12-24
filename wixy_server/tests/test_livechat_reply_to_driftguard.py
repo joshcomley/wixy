@@ -94,13 +94,18 @@ _CASES = _load_cases()
 @pytest.mark.parametrize("case", _CASES, ids=[c["name"] for c in _CASES])
 def test_reply_to_json_matches_the_shared_fixture(case: dict[str, Any]) -> None:
     target_row = _target_row_from_case(case["target"])
-    wire = reply_to_json(target_row, _FakeSigner())
+    quote = case.get("quote")
+    wire = reply_to_json(
+        target_row, _FakeSigner(), (quote["start"], quote["end"]) if quote is not None else None
+    )
     assert wire is not None
     expected = case["expected"]
 
     assert wire["sender"] == expected["sender"]
     assert wire["text"] == expected["text"]
     assert wire["truncated"] == expected["truncated"]
+
+    assert wire.get("partial", False) == expected.get("partial", False)
 
     expected_media = expected["media"]
     if expected_media is None:
@@ -136,6 +141,7 @@ def test_fixture_has_at_least_the_required_case_shapes() -> None:
         "processing",
         "voice-note-duration",
         "view-once",
+        "partial-quote",
     ]
     for substring in required_substrings:
         assert any(substring in name for name in names), f"fixture is missing a {substring!r} case"

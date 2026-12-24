@@ -315,6 +315,92 @@ class TestListAndGetMessagesResolveTargets:
         assert reply_b_target.text == "shared target"
 
 
+class TestPartialQuote:
+    """A reply to part of a message stores where the words are, never the words (Inv 51)."""
+
+    @staticmethod
+    def _target(store: LiveChatStore, text: str | None = "meet at noon by the pier") -> int:
+        target, _ = store.create_message(
+            client_id="client-part-target",
+            sender="Josh",
+            device_id="device-1",
+            by_email=None,
+            text=text,
+            attachment_ids=(),
+            now=1.0,
+        )
+        return target.seq
+
+    @staticmethod
+    def _reply(store: LiveChatStore, seq: int, quote: tuple[int, int]) -> dict[str, Any]:
+        reply, _ = store.create_message(
+            client_id="client-part-reply",
+            sender="Purdi",
+            device_id="device-2",
+            by_email=None,
+            text="ok",
+            attachment_ids=(),
+            reply_to_seq=seq,
+            reply_quote=quote,
+            now=2.0,
+        )
+        [reloaded] = store.get_messages([reply.seq])
+        quoted = cast(dict[str, Any], message_json(reloaded, _FakeSigner()))["replyTo"]
+        return cast(dict[str, Any], quoted)
+
+    def test_the_quote_is_the_chosen_part_of_the_live_message(self, store: LiveChatStore) -> None:
+        quoted = self._reply(store, self._target(store), (8, 12))
+        assert quoted["text"] == "noon"
+        assert quoted["partial"] is True
+
+    @pytest.mark.parametrize("quote", [(0, 999), (999, 1000), (5, 5), (9, 3), (-3, 4)])
+    def test_a_range_that_does_not_fit_quotes_the_whole_message(
+        self, store: LiveChatStore, quote: tuple[int, int]
+    ) -> None:
+        quoted = self._reply(store, self._target(store), quote)
+        assert quoted["text"] == "meet at noon by the pier"
+        assert "partial" not in quoted
+
+    def test_the_row_holds_positions_and_deleting_the_original_erases_the_words(
+        self, store: LiveChatStore, db_path: Path
+    ) -> None:
+        seq = self._target(store, "the marker is part-marker-51ab here")
+        assert self._reply(store, seq, (14, 30))["text"] == "part-marker-51ab"
+        store.delete_message(seq=seq, now=3.0)
+        assert store.scrub(deadline_s=_SCRUB_SUCCESS_DEADLINE_S)
+        messages, _has_more, _cursor = store.list_messages(before=None, limit=10)
+        assert [m.reply_to for m in messages] == [None]
+        wal = Path(f"{db_path}-wal")
+        raw = db_path.read_bytes() + (wal.read_bytes() if wal.exists() else b"")
+        assert b"part-marker-51ab" not in raw
+
+    def test_a_v26_database_gains_the_columns_and_keeps_its_replies(
+        self, store: LiveChatStore, db_path: Path
+    ) -> None:
+        seq = self._target(store)
+        store.create_message(
+            client_id="client-old-reply",
+            sender="Purdi",
+            device_id="device-2",
+            by_email=None,
+            text="ok",
+            attachment_ids=(),
+            reply_to_seq=seq,
+            now=2.0,
+        )
+        conn = sqlite3.connect(str(db_path))
+        try:
+            for column in ("reply_quote_start", "reply_quote_end"):
+                conn.execute(f"ALTER TABLE messages DROP COLUMN {column}")
+            conn.execute("PRAGMA user_version = 26")
+            conn.commit()
+        finally:
+            conn.close()
+        messages, _has_more, _cursor = LiveChatStore(db_path).list_messages(before=None, limit=10)
+        assert messages[-1].reply_to is not None
+        assert messages[-1].reply_quote is None
+
+
 class TestReplyErasure:
     """Inv 40/Inv 46: a reply stores only the target's seq, never a copy — so
     deleting or wiping the target erases its words everywhere, quotes included,

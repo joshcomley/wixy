@@ -204,6 +204,22 @@
           "viewOnce": true
         }
       }
+    },
+    {
+      "name": "partial-quote-after-an-emoji",
+      "quote": { "start": 2, "end": 7 },
+      "target": { "sender": "Josh", "text": "🎉 later we can eat", "attachments": [] },
+      "expected": { "sender": "Josh", "text": "later", "truncated": false, "media": null, "partial": true }
+    },
+    {
+      "name": "partial-quote-of-a-photo-caption-drops-the-photo",
+      "quote": { "start": 0, "end": 3 },
+      "target": {
+        "sender": "Purdi",
+        "text": "the beach",
+        "attachments": [{ "kind": "photo", "status": "ready", "durationS": null }]
+      },
+      "expected": { "sender": "Purdi", "text": "the", "truncated": false, "media": null, "partial": true }
     }
   ]
 }

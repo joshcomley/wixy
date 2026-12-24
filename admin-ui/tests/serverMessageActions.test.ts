@@ -397,3 +397,76 @@ describe("Server message action menu: the reaction row", () => {
   });
 });
 
+
+describe("Server message action menu: opened by holding a message", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.innerHTML = "";
+  });
+
+  function touch(target: Element, type: string): void {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 40, clientY: 60 });
+    Object.defineProperty(event, "pointerType", { value: "touch" });
+    target.dispatchEvent(event);
+  }
+
+  it("cannot be pressed until the finger that opened it lifts, and lifting it leaves the menu open", () => {
+    vi.useFakeTimers();
+    const { bubble, controller } = mount("hello");
+    const menu = bubble.querySelector<HTMLElement>(".wx-srv-message-actions")!;
+    touch(bubble, "pointerdown");
+    vi.advanceTimersByTime(500);
+    expect(menu.hidden).toBe(false);
+    expect(menu.classList.contains("wx-srv-message-actions-arming")).toBe(true);
+    touch(bubble, "contextmenu"); // the browser's own long press arriving second
+    vi.advanceTimersByTime(300);
+
+    touch(bubble, "pointerup");
+    bubble.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(menu.classList.contains("wx-srv-message-actions-arming")).toBe(false);
+    expect(menu.hidden).toBe(false);
+    controller.teardown();
+  });
+
+  it("never scrolls the chat, and holds it still until it closes", () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const release = vi.fn();
+    const bubble = document.createElement("div");
+    document.body.appendChild(bubble);
+    const controller = mountMessageActions({
+      message: message("hello"), bubble, win: window, onDelete: vi.fn(async () => {}), onReact: vi.fn(),
+      isReacted: () => false, onReply: vi.fn(), holdScroll: () => release,
+    });
+    bubble.querySelector<HTMLButtonElement>(".wx-srv-message-actions-trigger")!.click();
+    bubble.querySelector<HTMLButtonElement>(".wx-srv-message-action-info")!.click();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+    controller.close();
+    expect(release).toHaveBeenCalledTimes(1);
+    controller.teardown();
+  });
+
+  it("Reply quotes the words that were selected when it opened, and says so", () => {
+    const onReply = vi.fn();
+    const onSelectText = vi.fn();
+    const bubble = document.createElement("div");
+    document.body.appendChild(bubble);
+    const controller = mountMessageActions({
+      message: message("hello there"), bubble, win: window, onDelete: vi.fn(async () => {}), onReact: vi.fn(),
+      isReacted: () => false, onReply, selectedQuote: () => ({ start: 0, end: 5 }), onSelectText,
+    });
+    const trigger = bubble.querySelector<HTMLButtonElement>(".wx-srv-message-actions-trigger")!;
+    trigger.click();
+    const reply = bubble.querySelector<HTMLButtonElement>(".wx-srv-message-action-reply")!;
+    expect(reply.textContent).toBe("Reply to selection");
+    reply.click();
+    expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ seq: 1 }), { start: 0, end: 5 });
+
+    trigger.click();
+    bubble.querySelector<HTMLButtonElement>(".wx-srv-message-action-select")!.click();
+    expect(onSelectText).toHaveBeenCalledWith(bubble);
+    expect(bubble.querySelector<HTMLElement>(".wx-srv-message-actions")!.hidden).toBe(true);
+    controller.teardown();
+  });
+});

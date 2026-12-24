@@ -124,6 +124,7 @@ from wixy_server.livechat.models import (
     VoiceGap,
     WyrRoundRow,
     WyrSummary,
+    reply_quote_fits,
     sanitize_voice_gaps,
 )
 from wixy_server.livechat.reactions import reaction_order, reactor_key
@@ -590,7 +591,7 @@ Moved = tuple[CookoutRoundRow, bool]
 MAX_PICTURE_TRIES = 3
 """How many times a round's picture hunt may begin (the first, then re-claims after a hunt died)
 before the wait is ended as `failed`."""
-_LATEST_SCHEMA_VERSION = 26
+_LATEST_SCHEMA_VERSION = 27
 WYR_REVEAL_WINDOW_S = 30.0
 ADVENTURE_ROULETTE_SETTLE_S = 5.0
 """Spec §3.4: the country roulette starts this long after the second spin stops (glide + zoom)."""
@@ -902,6 +903,11 @@ def _row_to_message(
         drawings=drawings,
         reply_to_seq=row["reply_to_seq"],
         reply_to=reply_to,
+        reply_quote=(
+            (row["reply_quote_start"], row["reply_quote_end"])
+            if row["reply_quote_start"] is not None and row["reply_quote_end"] is not None
+            else None
+        ),
         view_once_s=row["view_once_s"],
         view_tease=row["view_tease"],
         view_claim_id=row["view_claim_id"],
@@ -1432,6 +1438,23 @@ def _load_wyr_refs_for(
     }
 
 
+def _resolve_reply(
+    conn: sqlite3.Connection, reply_to_seq: int | None, reply_quote: tuple[int, int] | None
+) -> tuple[int | None, tuple[int, int] | None]:
+    """What a new reply stores: the target's seq (`None` when it is gone, so the message goes out
+    as a plain one instead of the FK raising) and the quoted range. A range that does not fit the
+    target's text is dropped, which quotes the whole message. Call inside the insert's own write
+    transaction, so a delete cannot land between the check and the insert."""
+    if reply_to_seq is None:
+        return None, None
+    target = conn.execute("SELECT text FROM messages WHERE seq = ?", (reply_to_seq,)).fetchone()
+    if target is None:
+        return None, None
+    if reply_quote is not None and not reply_quote_fits(target["text"], reply_quote):
+        reply_quote = None
+    return reply_to_seq, reply_quote
+
+
 def _load_reply_targets(
     conn: sqlite3.Connection, reply_to_seqs: Sequence[int | None]
 ) -> dict[int, MessageRow]:
@@ -1855,6 +1878,16 @@ class LiveChatStore:
                     "ON mutual_reveals(complete) WHERE complete = 0"
                 )
                 conn.execute("PRAGMA user_version = 26")
+                current = 26
+
+            if current < 27:
+                # A reply to PART of a message (Inv 51): where the chosen words sit in the
+                # target's text, as code point positions. Never the words themselves.
+                existing_columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
+                for column in ("reply_quote_start", "reply_quote_end"):
+                    if column not in existing_columns:
+                        conn.execute(f"ALTER TABLE messages ADD COLUMN {column} INTEGER")
+                conn.execute("PRAGMA user_version = 27")
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
@@ -1993,6 +2026,7 @@ class LiveChatStore:
         text: str | None,
         attachment_ids: Sequence[str],
         reply_to_seq: int | None = None,
+        reply_quote: tuple[int, int] | None = None,
         wyr_anchor_seq: int | None = None,
         now: float,
     ) -> tuple[MessageRow, bool]:
@@ -2025,14 +2059,8 @@ class LiveChatStore:
             # never existed) silently sends this as a plain message — exactly
             # what would have happened had the delete landed a moment later —
             # rather than ever letting the FK raise `IntegrityError`.
-            stored_reply_to_seq: int | None = None
-            if reply_to_seq is not None:
-                target_exists = (
-                    conn.execute("SELECT 1 FROM messages WHERE seq = ?", (reply_to_seq,)).fetchone()
-                    is not None
-                )
-                if target_exists:
-                    stored_reply_to_seq = reply_to_seq
+            stored_reply_to_seq, stored_quote = _resolve_reply(conn, reply_to_seq, reply_quote)
+            quote_start, quote_end = stored_quote or (None, None)
 
             if attachment_ids:
                 placeholders = ",".join("?" for _ in attachment_ids)
@@ -2053,8 +2081,8 @@ class LiveChatStore:
             cursor = conn.execute(
                 "INSERT INTO messages "
                 "(client_id, sender, device_id, by_email, text, created_at, reply_to_seq, "
-                "has_link) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "reply_quote_start, reply_quote_end, has_link) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     client_id,
                     sender,
@@ -2063,6 +2091,8 @@ class LiveChatStore:
                     text,
                     now,
                     stored_reply_to_seq,
+                    quote_start,
+                    quote_end,
                     1 if text_has_link(text) else 0,
                 ),
             )
@@ -2095,6 +2125,7 @@ class LiveChatStore:
         duration_s: int | None,
         tease: bool,
         reply_to_seq: int | None = None,
+        reply_quote: tuple[int, int] | None = None,
         now: float,
     ) -> tuple[MessageRow, bool]:
         """Creates a view-once message holding exactly one attachment and no text.
@@ -2109,14 +2140,8 @@ class LiveChatStore:
             if existing is not None:
                 return _load_message(conn, existing["seq"]), False
 
-            stored_reply_to_seq: int | None = None
-            if reply_to_seq is not None:
-                target_exists = (
-                    conn.execute("SELECT 1 FROM messages WHERE seq = ?", (reply_to_seq,)).fetchone()
-                    is not None
-                )
-                if target_exists:
-                    stored_reply_to_seq = reply_to_seq
+            stored_reply_to_seq, stored_quote = _resolve_reply(conn, reply_to_seq, reply_quote)
+            quote_start, quote_end = stored_quote or (None, None)
 
             candidate = conn.execute(
                 "SELECT id, message_seq, status, kind, renditions FROM attachments WHERE id = ?",
@@ -2149,8 +2174,8 @@ class LiveChatStore:
             cursor = conn.execute(
                 "INSERT INTO messages "
                 "(client_id, sender, device_id, by_email, text, created_at, "
-                "reply_to_seq, view_once_s, view_tease) "
-                "VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)",
+                "reply_to_seq, reply_quote_start, reply_quote_end, view_once_s, view_tease) "
+                "VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)",
                 (
                     client_id,
                     sender,
@@ -2158,6 +2183,8 @@ class LiveChatStore:
                     by_email,
                     now,
                     stored_reply_to_seq,
+                    quote_start,
+                    quote_end,
                     stored_duration_s,
                     view_tease,
                 ),

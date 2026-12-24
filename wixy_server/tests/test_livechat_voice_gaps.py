@@ -145,7 +145,7 @@ class TestStore:
     def test_a_v24_database_gains_the_columns(self, tmp_path: Path) -> None:
         db = tmp_path / "server" / "server.db"
         LiveChatStore(db).pending_upload_bytes()
-        assert _LATEST_SCHEMA_VERSION == 26
+        assert _LATEST_SCHEMA_VERSION == 27
         conn = sqlite3.connect(str(db))
         try:
             conn.execute("ALTER TABLE uploads DROP COLUMN voice_gaps")
@@ -159,7 +159,7 @@ class TestStore:
         assert "voice_gaps" in _cols(db, "uploads") and "voice_gaps" in _cols(db, "attachments")
         conn = sqlite3.connect(str(db))
         try:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 26
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 27
         finally:
             conn.close()
 

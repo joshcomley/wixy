@@ -1227,6 +1227,32 @@ View-once GIFs carry no renditions on the wire, so `animated` is false for them 
 by `admin-ui/tests/serverGif.test.ts`, `wixy_server/tests/test_livechat_attachment_animated.py`
 and `test_livechat_fry_gif.py`.
 
+### A message's action menu, and replying to part of a message (decisions/00222)
+
+**The menu never moves the chat.** `messageActions.ts` opens it by the dots, a right-click or a 500 ms
+hold. It is `position: fixed` and `menuPlacement.ts` (`placeMenu`, pure) puts it below the message, or
+above when there is no room below: never over the message, never above the chat's header (the lock
+button stays reachable), and, for a message that fills the screen, never over the spot that was pressed.
+Too little room makes it scroll inside itself. While it is open the thread is held
+(`threadScroll.hold()`), the message is ringed and the others are dimmed (`:has()` in `chat.css`), and
+it takes no presses until the finger that opened it lifts (`wx-srv-message-actions-arming`). It is
+placed again when its contents change, on a resize and on a scroll. Never call `scrollIntoView` for it.
+
+**Selected words.** `quoteSelect.ts` watches the browser's own selection inside one bubble and offers a
+bar (Reply, Copy). On a touch screen the bubbles are `user-select: none` (holding opens the menu), so the
+menu's "Select text" enables one message at a time: tap a word, tap another to extend to it, or hold and
+drag as usual. Its text is `data-srv-gesture-exempt` meanwhile, or two quick taps would lock the chat.
+The menu's Reply uses the same selection and then reads "Reply to selection". Selecting everything is an
+ordinary reply. `quoteRange.ts` turns the selection into positions in the message's raw text by matching
+the rendered text nodes back to the Markdown source in order; only those positions are sent
+(`replyQuote`, Inv 51).
+
+**Emoji on their own.** `emojiOnly.ts`: one emoji is drawn at 3rem, two or three at 2rem; with any other
+text, or with an attachment, they stay the size of the text. The optimistic echo uses the same class.
+
+Tests: `admin-ui/tests/server/{menuPlacement,quoteRange,quoteSelect,emojiOnly}.test.ts`,
+`admin-ui/tests/serverMessageActions.test.ts`, `e2e/tests/server-message-menu.spec.ts`.
+
 ### Reply to a message (round 2 ruling item 10, Inv 51)
 
 `server/replyTo.ts` is the one place both the composer's reply preview and every rendered quote

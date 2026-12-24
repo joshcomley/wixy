@@ -13,10 +13,17 @@ import {
 } from "./reactions";
 import { EMOJI_CATEGORIES, searchEmojis } from "./emojiData";
 import { messageInfoRows } from "./messageInfo";
+import { placeMenu, type Box } from "./menuPlacement";
+import type { QuoteRange } from "./quoteRange";
+import { SELECTING_CLASS } from "./quoteSelect";
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_MOVE_PX = 10;
 const VARIANT_LONG_PRESS_MS = 350;
+/** The menu while the finger that opened it is still down. */
+const ARMING_CLASS = "wx-srv-message-actions-arming";
+/** The menu when there is not room for all of it. */
+const SCROLLING_CLASS = "wx-srv-message-actions-scrolling";
 
 export interface MessageActionsDeps {
   readonly message: Message;
@@ -30,8 +37,15 @@ export interface MessageActionsDeps {
   /** Whether the reader currently holds `emoji` on `message` — drives each emoji's checked state. */
   readonly isReacted: (message: Message, emoji: string) => boolean;
   /** Round 2 ruling item 10 §(4): "Reply" is the FIRST item, above "Copy
-   * text", on every confirmed message — text or media, mine or theirs. */
-  readonly onReply: (message: Message) => void;
+   * text", on every confirmed message — text or media, mine or theirs. `quote` is the part of the
+   * text that was selected when the menu opened, or null for the whole message. */
+  readonly onReply: (message: Message, quote: QuoteRange | null) => void;
+  /** The part of this message's text selected right now, or null. */
+  readonly selectedQuote?: (message: Message) => QuoteRange | null;
+  /** "Select text": let the words of this message be selected by touch. */
+  readonly onSelectText?: (bubble: HTMLElement) => void;
+  /** Keeps the chat still while the menu is open; returns the release. */
+  readonly holdScroll?: () => () => void;
 }
 
 export interface MessageActionsController {
@@ -80,6 +94,7 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
   infoBack.addEventListener("click", () => {
     infoPane.hidden = true;
     actions.hidden = false;
+    place();
   });
   infoPane.append(infoList, infoBack);
 
@@ -460,6 +475,7 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     fullPicker.hidden = true;
     backdrop.hidden = true;
     actions.hidden = false;
+    place();
   }
 
   function close(): void {
@@ -472,22 +488,95 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     backdrop.hidden = true;
     closeVariantsBar();
     detachOutsideListener();
+    documentRef.defaultView?.removeEventListener("resize", place);
+    documentRef.removeEventListener("scroll", onScroll, true);
     trigger.setAttribute("aria-expanded", "false");
     bubble.classList.remove("wx-srv-message-actions-open");
+    disarm();
+    releaseScroll?.();
+    releaseScroll = null;
   }
 
-  function open(): void {
+  let releaseScroll: (() => void) | null = null;
+  /** Where the press that opened the menu landed; null when the button or a key opened it. */
+  let openedAt: { readonly x: number; readonly y: number } | null = null;
+  /** The part of the message selected when the menu opened. */
+  let quote: QuoteRange | null = null;
+
+  function open(at: { readonly x: number; readonly y: number } | null): void {
+    if (!menu.hidden) return; // a long press can arrive twice: our own timer and the browser's
+    openedAt = at;
+    quote = deps.selectedQuote?.(message) ?? null;
+    reply.textContent = quote === null ? "Reply" : "Reply to selection";
     syncHeartButton();
     refreshRecents();
+    releaseScroll = deps.holdScroll?.() ?? null;
     menu.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
     bubble.classList.add("wx-srv-message-actions-open");
+    // The finger that opened the menu is still down: nothing in it may react until it lifts.
+    if (touching) {
+      menu.classList.add(ARMING_CLASS);
+      documentRef.addEventListener("pointerup", disarm, true);
+      documentRef.addEventListener("pointercancel", disarm, true);
+    }
     attachOutsideListener();
-    // The menu grows downward from the bubble's top inside the scrolling thread, so on the newest
-    // message of a full thread its lower items sat below the visible area. Scroll just enough to
-    // show the whole menu (`nearest` leaves an already-visible menu exactly where it is).
-    if (typeof menu.scrollIntoView === "function") {
-      menu.scrollIntoView({ block: "nearest", inline: "nearest" });
+    place();
+    documentRef.defaultView?.addEventListener("resize", place);
+    documentRef.addEventListener("scroll", onScroll, true);
+  }
+
+  /** The chat was scrolled, or the keyboard came or went: the menu stays with its message. */
+  function onScroll(event: Event): void {
+    if (event.target instanceof Node && menu.contains(event.target)) return;
+    place();
+  }
+
+  function disarm(): void {
+    menu.classList.remove(ARMING_CLASS);
+    documentRef.removeEventListener("pointerup", disarm, true);
+    documentRef.removeEventListener("pointercancel", disarm, true);
+  }
+
+  /** Puts the menu beside the message (menuPlacement.ts). It is `position: fixed`, so neither
+   * opening it nor swapping its contents moves or scrolls the chat. */
+  function place(): void {
+    if (menu.hidden || !fullPicker.hidden) return;
+    menu.classList.remove(SCROLLING_CLASS);
+    menu.style.maxHeight = "";
+    menu.style.left = "0px";
+    menu.style.top = "0px";
+    // Measured at 0,0: an ancestor that anchors fixed children shows up as an offset here.
+    const origin = menu.getBoundingClientRect();
+    const seen = bubble.closest(".wx-srv-thread")?.getBoundingClientRect();
+    const view = win.visualViewport ?? null;
+    const viewTop = view?.offsetTop ?? 0;
+    const viewLeft = view?.offsetLeft ?? 0;
+    const area: Box = {
+      left: viewLeft,
+      // Below the chat's header, whose lock button must stay reachable.
+      top: Math.max(viewTop, seen?.top ?? viewTop),
+      right: viewLeft + (view?.width ?? win.innerWidth),
+      bottom: viewTop + (view?.height ?? win.innerHeight),
+    };
+    const box = bubble.getBoundingClientRect();
+    const placement = placeMenu({
+      area,
+      message: {
+        left: box.left,
+        right: box.right,
+        top: box.top,
+        bottom: Math.min(box.bottom, seen?.bottom ?? box.bottom),
+      },
+      press: openedAt,
+      menu: { width: origin.width, height: origin.height },
+      align: bubble.classList.contains("wx-srv-bubble-mine") ? "right" : "left",
+    });
+    menu.style.left = `${placement.left - origin.left}px`;
+    menu.style.top = `${placement.top - origin.top}px`;
+    if (placement.maxHeight !== null) {
+      menu.classList.add(SCROLLING_CLASS);
+      menu.style.maxHeight = `${placement.maxHeight}px`;
     }
   }
 
@@ -499,9 +588,22 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
   reply.setAttribute("role", "menuitem");
   reply.addEventListener("click", () => {
     close();
-    deps.onReply(message);
+    deps.onReply(message, quote);
   });
   actions.appendChild(reply);
+  if (message.text !== null && message.text !== "" && deps.onSelectText !== undefined) {
+    const select = documentRef.createElement("button");
+    select.type = "button";
+    select.className = "wx-srv-message-action-select";
+    select.textContent = "Select text";
+    select.setAttribute("role", "menuitem");
+    select.dataset["srvGestureBoundary"] = "";
+    select.addEventListener("click", () => {
+      close();
+      deps.onSelectText?.(bubble);
+    });
+    actions.appendChild(select);
+  }
   actions.appendChild(picker);
 
   if (message.text !== null && message.text !== "") {
@@ -535,10 +637,8 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     renderInfo();
     actions.hidden = true;
     infoPane.hidden = false;
-    if (typeof infoPane.scrollIntoView === "function") {
-      infoPane.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
-    infoBack.focus();
+    place();
+    infoBack.focus({ preventScroll: true });
   });
   actions.appendChild(info);
 
@@ -551,7 +651,8 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
   remove.addEventListener("click", () => {
     actions.hidden = true;
     confirmation.hidden = false;
-    deleteButton?.focus();
+    place();
+    deleteButton?.focus({ preventScroll: true });
   });
   actions.appendChild(remove);
 
@@ -588,9 +689,11 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
   menu.append(actions, confirmation, infoPane, copyError);
 
   trigger.addEventListener("click", () => {
-    if (menu.hidden) open();
+    if (menu.hidden) open(null);
     else close();
   });
+  // Pressing the button or the menu must not drop the words selected in the message.
+  trigger.addEventListener("mousedown", (event) => event.preventDefault());
 
   let outsideListenerActive = false;
   let justOpenedTime = 0;
@@ -598,6 +701,8 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
   function onOutsideEvent(event: Event): void {
     if (menu.hidden && fullPicker.hidden && backdrop.hidden) return;
     if (Date.now() - justOpenedTime < 200) return;
+    // The click some browsers send when the finger that opened the menu lifts.
+    if (event.type === "click" && bubbleLongPressed) return;
 
     const target = event.target;
     if (!(target instanceof Node)) return;
@@ -642,15 +747,19 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     documentRef.removeEventListener("click", onOutsideEvent, true);
   }
 
-  const onContextMenu = (event: Event): void => {
+  const onContextMenu = (event: MouseEvent): void => {
+    if (bubble.classList.contains(SELECTING_CLASS)) return; // the phone's own word selection
     event.preventDefault();
-    open();
+    const { clientX: x, clientY: y } = event;
+    open(x === 0 && y === 0 ? null : { x, y }); // the keyboard's menu key has no position
   };
   bubble.addEventListener("contextmenu", onContextMenu);
 
   let pressTimer: number | null = null;
   let pressStart: { readonly x: number; readonly y: number } | null = null;
   let bubbleLongPressed = false;
+  /** A finger is on the message right now. */
+  let touching = false;
 
   function clearPress(): void {
     if (pressTimer !== null) win.clearTimeout(pressTimer);
@@ -658,16 +767,18 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     pressStart = null;
   }
   const onPointerDown = (event: PointerEvent): void => {
-    if (event.pointerType !== "touch") return;
+    touching = event.pointerType === "touch";
+    if (!touching || bubble.classList.contains(SELECTING_CLASS)) return;
     const target = event.target;
     if (target instanceof Element && target.closest("button, a, audio, video")) return;
     clearPress();
     pressStart = { x: event.clientX, y: event.clientY };
+    const at = pressStart;
     pressTimer = win.setTimeout(() => {
       pressTimer = null;
       pressStart = null;
       bubbleLongPressed = true;
-      open();
+      open(at);
     }, LONG_PRESS_MS);
   };
   const onPointerMove = (event: PointerEvent): void => {
@@ -676,7 +787,12 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
       clearPress();
     }
   };
+  const onPointerCancel = (): void => {
+    touching = false;
+    clearPress();
+  };
   const onPointerUp = (): void => {
+    touching = false;
     clearPress();
     if (bubbleLongPressed) {
       win.setTimeout(() => {
@@ -688,7 +804,7 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
   bubble.addEventListener("pointerdown", onPointerDown);
   bubble.addEventListener("pointermove", onPointerMove);
   bubble.addEventListener("pointerup", onPointerUp);
-  bubble.addEventListener("pointercancel", clearPress);
+  bubble.addEventListener("pointercancel", onPointerCancel);
 
   const onBubbleClick = (event: MouseEvent): void => {
     if (bubbleLongPressed) {
@@ -733,7 +849,7 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
       bubble.removeEventListener("pointerdown", onPointerDown);
       bubble.removeEventListener("pointermove", onPointerMove);
       bubble.removeEventListener("pointerup", onPointerUp);
-      bubble.removeEventListener("pointercancel", clearPress);
+      bubble.removeEventListener("pointercancel", onPointerCancel);
       bubble.removeEventListener("click", onBubbleClick, true);
     },
   };

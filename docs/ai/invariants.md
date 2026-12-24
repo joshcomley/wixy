@@ -1312,7 +1312,10 @@ shows nothing new under cmd's `dictation-audio/` or `asr-shadow.jsonl`.
 ### Inv 51 — a reply stores only the quoted message's seq
 A reply to a message (round 2 ruling item 10, spec/server-chat/04-round2-rulings.md) persists
 nothing but `messages.reply_to_seq` — a nullable, self-referencing column with
-`ON DELETE SET NULL`, indexed by `idx_messages_reply_to`. The quote (the target's sender, a text
+`ON DELETE SET NULL`, indexed by `idx_messages_reply_to` — and, for a reply to PART of a message
+(decisions/00222), `reply_quote_start`/`reply_quote_end` (schema v27): positions in the target's
+text, in code points, never the words. They mean nothing once the target is gone, and a range that
+does not fit the target's text quotes the whole message. The quote (the target's sender, a text
 snippet cut to 300 code points, and a media summary) is derived at READ time from the target's
 LIVE row, in the same transaction as the page that returns it (`LiveChatStore.list_messages`/
 `get_messages`, one level only — a target's own quote is never resolved). Copying the quoted

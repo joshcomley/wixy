@@ -474,7 +474,7 @@ def view_for(
 
 class TestSchema:
     def test_the_latest_schema_version_is_24(self) -> None:
-        assert _LATEST_SCHEMA_VERSION == 26  # v26 mutual reveal
+        assert _LATEST_SCHEMA_VERSION == 27  # v27 partial reply quotes
 
     def test_a_fresh_database_has_the_three_tables(
         self, store: LiveChatStore, db_path: Path
@@ -522,7 +522,11 @@ class TestSchema:
         )
         # Every v20 row survived byte for byte, and v20's own tables were never edited.
         for table, rows in before.items():
-            assert raw(db_path, f"SELECT * FROM {table} ORDER BY 1") == rows, table
+            after = raw(db_path, f"SELECT * FROM {table} ORDER BY 1")
+            if table == "messages":  # v27 added the two partial-quote columns, empty on old rows
+                assert {row[-2:] for row in after} == {(None, None)}
+                after = [row[:-2] for row in after]
+            assert after == rows, table
         assert [r[1] for r in raw(db_path, "PRAGMA table_info(adv_rounds)")] == adv_columns
         # The migrated database plays a round next to the old data.
         assert start(migrated, FakeBank(), "post-migrate-0001") > max(m.seq for m in listed)

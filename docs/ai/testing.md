@@ -249,6 +249,8 @@ during deploy verification: `pytest -o addopts="" -m live_cmd wixy_server/tests/
   `server-lock.spec.ts` (disguise, lock causes, and gestures), `server-tap-precision.spec.ts`
   (R3 v1.7, mobile 390×844 with `hasTouch`: a scroll-shaped touch sequence never locks, a
   genuine same-spot double-tap on a bubble still does — decisions/00163),
+  `server-message-menu.spec.ts` (390 px phone with real touches: holding a message moves nothing and
+  covers neither it nor the thumb; replying to selected words by touch and by mouse; lone emoji sizes),
   `server-reactions.spec.ts` (two people reacting live, delete taking reactions with it, a
   390 px and a 360 px phone leg, and the real-browser proof that a reaction never interrupts a
   voice note that is playing), `server-transcription.spec.ts` (opt-in transcription at

@@ -73,6 +73,8 @@ export interface ReplyTo {
   readonly text: string | null;
   readonly truncated: boolean;
   readonly media: ReplyToMedia | null;
+  /** `text` is only the part of the original the sender chose to quote. */
+  readonly partial?: boolean;
 }
 
 export interface ViewOnceInfo {
@@ -165,6 +167,8 @@ export interface SendMessageInput {
   /** Round 2 ruling item 10 §(3): omit the key entirely for an ordinary
    * message — never send it as `undefined` explicitly. */
   readonly replyToSeq?: number;
+  /** The part of the target's text being quoted, in code points; omit for all of it. */
+  readonly replyQuote?: { readonly start: number; readonly end: number };
   /** Send into a game item's chat — a would-you-rather round's OR an Adventure Time round's anchor
    * seq (the historical name means "the game-chat anchor of ANY game"); omit for the main chat. */
   readonly wyrSeq?: number;
@@ -439,6 +443,8 @@ export interface SendViewOnceInput {
   readonly durationS: 2 | 5 | 30 | null;
   readonly tease: boolean;
   readonly replyToSeq?: number;
+  /** The part of the target's text being quoted, in code points; omit for all of it. */
+  readonly replyQuote?: { readonly start: number; readonly end: number };
 }
 
 export type SendViewOnceResult =

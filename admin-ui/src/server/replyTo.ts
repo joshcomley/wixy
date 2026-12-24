@@ -14,15 +14,18 @@
 
 import { formatDuration } from "./mediaRender";
 import type { Attachment, Message, ReplyTo, ReplyToMedia } from "./api/messages";
+import { sliceQuote, type QuoteRange } from "./quoteRange";
 
 const REPLY_QUOTE_TEXT_MAX_CODEPOINTS = 300;
 
 /** Builds the SAME `ReplyTo` shape the server computes at read time, from an
  * already-loaded target `Message` — used for the composer's reply-bar
  * preview (picked before the server has seen the not-yet-sent reply) and the
- * optimistic echo. Never persisted; rebuilt fresh every time it's needed. */
-export function replyToFromMessage(message: Message): ReplyTo {
-  const text = message.text;
+ * optimistic echo. Never persisted; rebuilt fresh every time it's needed.
+ * `quote` is the part of the text being quoted, null for all of it. */
+export function replyToFromMessage(message: Message, quote: QuoteRange | null = null): ReplyTo {
+  const partial = quote !== null && message.text !== null;
+  const text = partial ? sliceQuote(message.text, quote) : message.text;
   let snippet: string | null = text;
   let truncated = false;
   if (text !== null) {
@@ -37,7 +40,8 @@ export function replyToFromMessage(message: Message): ReplyTo {
     sender: message.sender,
     text: snippet,
     truncated,
-    media: replyToMediaFromAttachments(message.attachments, message.viewOnce != null),
+    media: partial ? null : replyToMediaFromAttachments(message.attachments, message.viewOnce != null),
+    ...(partial ? { partial: true } : {}),
   };
 }
 
@@ -119,7 +123,7 @@ export function renderReplyQuoteContent(
 
   if (replyTo.text !== null && replyTo.text !== "") {
     const textEl = documentRef.createElement("span");
-    textEl.className = "wx-srv-quote-text";
+    textEl.className = replyTo.partial === true ? "wx-srv-quote-text wx-srv-quote-text-part" : "wx-srv-quote-text";
     textEl.textContent = replyTo.truncated ? `${replyTo.text}…` : replyTo.text;
     body.appendChild(textEl);
   }
