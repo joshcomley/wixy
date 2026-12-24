@@ -404,10 +404,11 @@ describe("Server message action menu: opened by holding a message", () => {
     document.body.innerHTML = "";
   });
 
-  function touch(target: Element, type: string, pointerId = 1): void {
+  function touch(target: Element, type: string, pointerId = 1, isPrimary = pointerId === 1): void {
     const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 40, clientY: 60 });
     Object.defineProperty(event, "pointerType", { value: "touch" });
     Object.defineProperty(event, "pointerId", { value: pointerId });
+    Object.defineProperty(event, "isPrimary", { value: isPrimary });
     target.dispatchEvent(event);
   }
 
@@ -423,6 +424,23 @@ describe("Server message action menu: opened by holding a message", () => {
     expect(onReply).not.toHaveBeenCalled();
     touch(bubble, "pointerup");
     expect(menu.classList.contains("wx-srv-message-actions-arming")).toBe(false);
+    controller.teardown();
+  });
+
+  it("recovers when the browser never reports the opening finger lifting", () => {
+    vi.useFakeTimers();
+    const { bubble, controller } = mount("hello");
+    const menu = bubble.querySelector<HTMLElement>(".wx-srv-message-actions")!;
+    touch(bubble, "pointerdown");
+    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(300);
+    touch(document.body, "pointerdown", 2); // a second finger changes nothing
+    expect(menu.hidden).toBe(false);
+    touch(document.body, "pointerdown", 3, true); // a new first finger: the old one has gone
+    expect(menu.hidden).toBe(true);
+    touch(bubble, "pointerdown", 4, true);
+    vi.advanceTimersByTime(500);
+    expect(menu.hidden).toBe(false);
     controller.teardown();
   });
 

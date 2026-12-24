@@ -697,7 +697,12 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
 
   function onOutsideEvent(event: Event): void {
     if (menu.hidden && fullPicker.hidden && backdrop.hidden) return;
-    if (menu.classList.contains(ARMING_CLASS)) return;
+    if (menu.classList.contains(ARMING_CLASS)) {
+      if (event.type !== "pointerdown" || !openingFingerGone(event as PointerEvent)) return;
+      endTouch();
+      bubbleLongPressed = false;
+      menu.classList.remove(ARMING_CLASS);
+    }
     if (Date.now() - justOpenedTime < 200) return;
     // The click some browsers send when the finger that opened the menu lifts.
     if (event.type === "click" && bubbleLongPressed) return;
@@ -764,8 +769,14 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     pressTimer = null;
     pressStart = null;
   }
+  /** The browser never reported the held finger lifting: a new first finger, or the same one
+   * landing again, means it did. Without this the message would ignore every later hold. */
+  function openingFingerGone(event: PointerEvent): boolean {
+    return event.pointerType === "touch" && (event.isPrimary || event.pointerId === touchPointer);
+  }
   const onPointerDown = (event: PointerEvent): void => {
-    if (event.pointerType !== "touch" || touchPointer !== null || bubble.classList.contains(SELECTING_CLASS)) return;
+    if (event.pointerType !== "touch" || bubble.classList.contains(SELECTING_CLASS)) return;
+    if (touchPointer !== null && !openingFingerGone(event)) return; // a second finger
     touchPointer = event.pointerId;
     documentRef.addEventListener("pointerup", onPointerEnd, true);
     documentRef.addEventListener("pointercancel", onPointerEnd, true);
