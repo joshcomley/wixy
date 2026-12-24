@@ -4,6 +4,18 @@ import { serverFetch, ServerLockedError } from "./api/http";
 import { deleteMessage, type Message } from "./api/messages";
 import { makeSlip, paintPair } from "./mutualView";
 
+// Python str.strip() trims Unicode White_Space plus four ASCII separators.
+// Unlike JS trim(), it keeps U+FEFF. All of these whitespace characters fit
+// in one UTF-16 code unit. Scan each edge once, even for long pasted text.
+function trimAnswer(value: string): string {
+  const space = /[\p{White_Space}\u001c-\u001f]/u;
+  let start = 0;
+  let end = value.length;
+  while (start < end && space.test(value.charAt(start))) start++;
+  while (end > start && space.test(value.charAt(end - 1))) end--;
+  return value.slice(start, end);
+}
+
 /** Independent of the normal composer draft and of the history window. */
 export function createMutualReveal(
   doc: Document, identity: ServerIdentity,
@@ -144,7 +156,7 @@ export function createMutualReveal(
       seal.textContent = "Seal";
       form.onsubmit = (e) => {
         e.preventDefault();
-        const answer = input.value.trim();
+        const answer = trimAnswer(input.value);
         // Count Unicode code points, as the server does. HTML maxlength counts
         // UTF-16 code units and would truncate valid answers containing emoji.
         if (!answer || Array.from(answer).length > 200) {

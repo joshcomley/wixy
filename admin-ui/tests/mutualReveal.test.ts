@@ -93,6 +93,31 @@ describe("mutual reveal lifecycle", () => {
     }
   });
 
+  it.each([
+    { edge: "next line", padding: "\u0085", answer: "👩‍🍳" + "🙂".repeat(197) },
+    { edge: "separators", padding: "\u001c\u001d\u001e\u001f", answer: "x".repeat(200) },
+    { edge: "non-whitespace BOM", padding: " ", answer: "\ufeff" + "x".repeat(199) },
+    { edge: "inside text", padding: "\u2003", answer: "x\u0085" + "y".repeat(198) },
+  ])("uses the server's Unicode whitespace trimming at the character limit ($edge)", async ({ padding, answer }) => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ message: pending(7, "Sam") })));
+    vi.stubGlobal("fetch", fetchMock);
+    const view = createMutualReveal(document, identity, () => session, vi.fn(), () => false);
+    try {
+      view.open();
+      const input = view.host.querySelector("input")!;
+      const form = view.host.querySelector("form")!;
+      input.value = padding + answer + padding;
+      input.dispatchEvent(new Event("input"));
+      form.dispatchEvent(new Event("submit", { cancelable: true }));
+      expect(fetchMock).toHaveBeenCalledWith("/api/admin/server/mutual", expect.objectContaining({
+        body: JSON.stringify({ seq: null, sender: "Sam", deviceId: "device-two", answer }),
+      }));
+      await vi.waitFor(() => expect(view.host.querySelector("input")).toBeNull());
+    } finally {
+      view.reset();
+    }
+  });
+
   it("keeps the answer field focused when the other participant seals first", () => {
     const view = createMutualReveal(document, identity, () => session, vi.fn(), () => false);
     document.body.append(view.host);
