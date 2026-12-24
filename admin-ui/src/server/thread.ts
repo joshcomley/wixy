@@ -27,6 +27,7 @@ import {
   parseWyrRefKind,
   sendCanvasMessage,
   sendMessage,
+  type SendMessageInput,
   sendViewOnceMessage,
   type SendCanvasResult,
   type SendViewOnceResult,
@@ -139,6 +140,9 @@ import {
   type VoiceMicStatus,
   type VoiceRecorder,
 } from "./recorder";
+import { emojiOnlyCount } from "./emojiOnly";
+import type { QuoteRange } from "./quoteRange";
+import { mountQuoteSelect, type QuoteSelect } from "./quoteSelect";
 import { renderReplyQuoteContent, replyToFromMessage } from "./replyTo";
 import type { ServerStreamEvent } from "./stream";
 import {
@@ -240,7 +244,15 @@ interface PendingEcho {
  * exactly like the text and staged attachments. */
 interface PendingReplyTarget {
   readonly seq: number;
+  /** The part of its text being quoted, or null for all of it. */
+  readonly range: QuoteRange | null;
   readonly quote: ReplyTo;
+}
+
+/** What a send carries for its reply target: nothing at all for an ordinary message. */
+function replySendFields(target: PendingReplyTarget | null): Pick<SendMessageInput, "replyToSeq" | "replyQuote"> {
+  if (target === null) return {};
+  return { replyToSeq: target.seq, ...(target.range !== null ? { replyQuote: target.range } : {}) };
 }
 
 function startOfLocalDay(epochS: number): number {
@@ -1409,7 +1421,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           deviceId: identity.getDeviceId(),
           text: null,
           attachmentIds: [attachmentId],
-          ...(send.replyTo !== null ? { replyToSeq: send.replyTo.seq } : {}),
+          ...replySendFields(send.replyTo),
           ...(send.wyrSeq !== null ? { wyrSeq: send.wyrSeq } : {}),
         });
       } catch (error) {
@@ -2184,6 +2196,15 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   const deleteEventsDuringRequest = new Set<number>();
   const deleteFadeTimers = new Map<number, number>();
   const messageActionControllers = new Map<number, MessageActionsController>();
+  const quoteSelect: QuoteSelect = mountQuoteSelect({
+    root: messageList,
+    host: threadWrap,
+    win,
+    document: documentRef,
+    messageFor: (seq) => confirmedBySeq.get(seq),
+    onReply: startReply,
+    hold: () => threadScroll.hold(),
+  });
   /** Reaction requests in flight, keyed by `<seq>|<emoji>`: the state that was asked for. */
   const pendingReactions = new Map<
     string,
@@ -2712,6 +2733,12 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     threadScroll.afterContentChange(false);
   }
 
+  function startReply(target: Message, range: QuoteRange | null): void {
+    quoteSelect.reset();
+    setPendingReply({ seq: target.seq, range, quote: replyToFromMessage(target, range) });
+    composer.focus();
+  }
+
   function addConfirmed(incoming: Message): void {
     if (deletedSeqs.has(incoming.seq)) return;
     // During a blue/green swap this page can briefly talk to a server that predates
@@ -2897,6 +2924,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   });
 
   function teardownMessageActions(seq: number): void {
+    const element = renderedMessages.get(seq)?.element;
+    if (element !== undefined) quoteSelect.released(element);
     messageActionControllers.get(seq)?.teardown();
     messageActionControllers.delete(seq);
   }
@@ -3633,7 +3662,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     } else {
       if (message.text !== null && message.text !== "") {
         const textEl = documentRef.createElement("div");
-        textEl.className = "wx-srv-bubble-text";
+        textEl.className = messageTextClass(message.text, message.attachments.length === 0);
         renderServerMarkdownInto(textEl, message.text, documentRef);
         bubble.appendChild(textEl);
       }
@@ -3663,13 +3692,21 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         onDelete: deleteForEveryone,
         onReact: (target, emoji) => void toggleReaction(target.seq, emoji),
         isReacted: reactedByMe,
-        onReply: (target) => {
-          setPendingReply({ seq: target.seq, quote: replyToFromMessage(target) });
-          composer.focus();
-        },
+        onReply: startReply,
+        selectedQuote: (target) => quoteSelect.quoteIn(target.seq),
+        onSelectText: (target) => quoteSelect.begin(target),
+        holdScroll: () => threadScroll.hold(),
       }),
     );
     return bubble;
+  }
+
+  /** One emoji on its own is drawn large and two or three medium; in or beside anything else
+   * (words, a photo) an emoji stays the size of the text. */
+  function messageTextClass(text: string, alone: boolean): string {
+    const count = alone ? emojiOnlyCount(text) : 0;
+    if (count === 0) return "wx-srv-bubble-text";
+    return `wx-srv-bubble-text ${count === 1 ? "wx-srv-emoji-one" : "wx-srv-emoji-few"}`;
   }
 
   function renderEchoBubble(echo: PendingEcho): HTMLElement {
@@ -3685,7 +3722,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     }
     if (echo.text !== null && echo.text !== "") {
       const textEl = documentRef.createElement("div");
-      textEl.className = "wx-srv-bubble-text";
+      textEl.className = messageTextClass(echo.text, true);
       renderServerMarkdownInto(textEl, echo.text, documentRef);
       bubble.appendChild(textEl);
     }
@@ -3906,8 +3943,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       renderThreadList(false);
     } else {
       bubble.classList.add("wx-srv-bubble-deleting");
-      const menu = bubble.querySelector<HTMLElement>(".wx-srv-message-actions");
-      if (menu !== null) menu.hidden = true;
+      messageActionControllers.get(message.seq)?.close();
       deleteFadeTimers.set(
         message.seq,
         win.setTimeout(() => {
@@ -4547,7 +4583,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
             deviceId: identity.getDeviceId(),
             text: text === "" ? null : text,
             attachmentIds: otherStaged.map((s) => s.attachmentId!).filter(Boolean),
-            ...(ordReplyTo !== null ? { replyToSeq: ordReplyTo.seq } : {}),
+            ...replySendFields(ordReplyTo),
             ...ordWyr,
           });
           if (ordResult.ok) {
@@ -4597,7 +4633,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       }
       pendingVoMessageClientId ??= cryptoRandomId(win);
       const voClientId = pendingVoMessageClientId;
-      const voReplyToSeq = !hasOther && draft.replyTo !== null ? draft.replyTo.seq : undefined;
+      const voReply = hasOther ? null : draft.replyTo;
 
       const maxWaitMs = 60_000;
       const pollStart = now();
@@ -4627,7 +4663,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
             attachmentId: voAttachmentId,
             durationS: voSettings.durationS,
             tease: voSettings.tease,
-            ...(voReplyToSeq !== undefined ? { replyToSeq: voReplyToSeq } : {}),
+            ...replySendFields(voReply),
           });
         } catch (error) {
           if (error instanceof ServerLockedError) {
@@ -4734,7 +4770,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       deviceId: identity.getDeviceId(),
       text: text === "" ? null : text,
       attachmentIds: [...draft.base.attachmentIds],
-      ...(draft.replyTo !== null ? { replyToSeq: draft.replyTo.seq } : {}),
+      ...replySendFields(draft.replyTo),
       ...wyr,
     })
       .then((result) => {
@@ -4956,6 +4992,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       // "A lock keeps it in memory exactly like the draft text").
       scrollToOriginalGeneration += 1;
       for (const controller of messageActionControllers.values()) controller.close();
+      quoteSelect.reset();
       // A lock ends the recording and the token that could delete it: leave what was uploaded on
       // the server, to be offered back as an unsent voice note after the next unlock.
       liveUploader?.abandon();
@@ -5096,6 +5133,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       }
       currentSession = null;
       endWipeReconcile("abandoned");
+      quoteSelect.teardown();
       for (const controller of messageActionControllers.values()) controller.teardown();
       messageActionControllers.clear();
       for (const timer of deleteFadeTimers.values()) win.clearTimeout(timer);

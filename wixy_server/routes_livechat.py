@@ -635,6 +635,8 @@ class SendMessageIn(BaseModel):
     # every real check by hand, exactly like every other business rule in this
     # handler (`_invalid(...)`, not FastAPI's generic per-field 422).
     replyToSeq: Any = None
+    # `{"start": int, "end": int}`: the part of the target's text being quoted (code points).
+    replyQuote: Any = None
     # Typed loosely for the same bool-coercion reason as `replyToSeq`; checked by hand below.
     # Set when the message is sent from inside a would-you-rather round's game chat.
     wyrSeq: Any = None
@@ -656,6 +658,17 @@ class SetReactionIn(BaseModel):
 
 _SQLITE_MAX_INTEGER = 2**63 - 1
 MAX_MESSAGE_TEXT_CHARS = 200_000
+
+
+def _parse_reply_quote(raw: Any) -> tuple[int, int] | None:
+    """`{"start", "end"}` as a range, or `None` when it is not a well-formed one. Whether it fits
+    the quoted message is the store's call, made against the live row."""
+    if not isinstance(raw, dict):
+        return None
+    start, end = raw.get("start"), raw.get("end")
+    if type(start) is not int or type(end) is not int:  # `type`, so a boolean is refused
+        return None
+    return (start, end) if 0 <= start < end <= _SQLITE_MAX_INTEGER else None
 
 
 @router.post("/messages", response_model=None)
@@ -688,6 +701,9 @@ async def send_message(body: SendMessageIn, request: Request) -> JSONResponse:
             # the same range this file's own set_reaction route already guards.
             return _invalid("replyToSeq must be an integer >= 1")
         reply_to_seq = body.replyToSeq
+    reply_quote = _parse_reply_quote(body.replyQuote)
+    if body.replyQuote is not None and reply_quote is None:
+        return _invalid("replyQuote must be {start, end} with 0 <= start < end")
     wyr_seq: int | None = None
     if body.wyrSeq is not None:
         if (
@@ -714,6 +730,7 @@ async def send_message(body: SendMessageIn, request: Request) -> JSONResponse:
             text=text,
             attachment_ids=body.attachmentIds,
             reply_to_seq=reply_to_seq,
+            reply_quote=reply_quote,
             wyr_anchor_seq=wyr_seq,
             now=now,
         )
@@ -812,6 +829,7 @@ class SendViewOnceMessageIn(BaseModel):
     # silently drop it and the photo would go out with Tease OFF (the full picture visible).
     spotlight: StrictBool | None = None
     replyToSeq: Any = None
+    replyQuote: Any = None
 
 
 class OpenViewOnceIn(BaseModel):
@@ -844,6 +862,9 @@ async def send_view_once_message(body: SendViewOnceMessageIn, request: Request) 
         ):
             return _invalid("replyToSeq must be an integer >= 1")
         reply_to_seq = body.replyToSeq
+    reply_quote = _parse_reply_quote(body.replyQuote)
+    if body.replyQuote is not None and reply_quote is None:
+        return _invalid("replyQuote must be {start, end} with 0 <= start < end")
 
     store: LiveChatStore = request.app.state.livechat_store
     notifier: LiveChatNotifier = request.app.state.livechat_notifier
@@ -862,6 +883,7 @@ async def send_view_once_message(body: SendViewOnceMessageIn, request: Request) 
             duration_s=body.durationS,
             tease=body.tease or body.spotlight is True,
             reply_to_seq=reply_to_seq,
+            reply_quote=reply_quote,
             now=now,
         )
 

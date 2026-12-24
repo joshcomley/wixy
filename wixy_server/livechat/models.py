@@ -569,6 +569,10 @@ class MessageRow:
     message (never stored, never copied) — `None` when `reply_to_seq` is
     `None`. Loaded ONE LEVEL ONLY: a target's own `reply_to` is always `None`
     here, so a quote never shows the target's own quote."""
+    reply_quote: tuple[int, int] | None = None
+    """The part of the target's text this reply quotes, as `(start, end)` code point positions
+    (`messages.reply_quote_start`/`_end`); `None` quotes the whole message. Positions only, never
+    the words (Inv 51)."""
     view_once_s: int | None = None
     view_tease: int = 0
     view_claim_id: str | None = None
@@ -846,27 +850,46 @@ def _reply_quote_media_json(
     return res
 
 
-def reply_to_json(target: MessageRow | None, signer: MediaUrlSigner) -> JsonObject | None:
+def reply_quote_fits(text: str | None, quote: tuple[int, int]) -> bool:
+    """Whether `quote` names a non-empty stretch of `text`."""
+    start, end = quote
+    return text is not None and 0 <= start < end <= len(text)
+
+
+def reply_to_json(
+    target: MessageRow | None,
+    signer: MediaUrlSigner,
+    quote: tuple[int, int] | None = None,
+) -> JsonObject | None:
     """§(3)'s `replyTo` member of the `Message` wire shape — built fresh from
     the LIVE target row every time (never a stored copy, per Inv 46/Inv 40's
     erasure guarantee: deleting the target makes this `null` everywhere it was
-    quoted, with no chat-visible tombstone)."""
+    quoted, with no chat-visible tombstone). With `quote`, the text is that part of
+    the target's and `partial` is set; the media is left out, the words being the point."""
     if target is None:
         return None
     text = target.text
+    partial = text is not None and quote is not None and reply_quote_fits(text, quote)
+    if text is not None and quote is not None and partial:
+        text = text[quote[0] : quote[1]]
     snippet = text
     truncated = False
     if text is not None and len(text) > _REPLY_QUOTE_TEXT_MAX_CODEPOINTS:
         snippet = text[:_REPLY_QUOTE_TEXT_MAX_CODEPOINTS]
         truncated = True
     view_once = target.view_once_s is not None
-    return {
+    res: JsonObject = {
         "seq": target.seq,
         "sender": target.sender,
         "text": snippet,
         "truncated": truncated,
-        "media": _reply_quote_media_json(target.attachments, signer, view_once=view_once),
+        "media": None
+        if partial
+        else _reply_quote_media_json(target.attachments, signer, view_once=view_once),
     }
+    if partial:
+        res["partial"] = True
+    return res
 
 
 # TRANSITIONAL WIRE ALIAS — REMOVE after 2026-10-27 (decisions/00172). The feature's wire
@@ -900,7 +923,7 @@ def message_json(row: MessageRow, signer: MediaUrlSigner) -> JsonObject:
             for r in row.reactions
         ],
         "createdAt": row.created_at,
-        "replyTo": reply_to_json(row.reply_to, signer),
+        "replyTo": reply_to_json(row.reply_to, signer, row.reply_quote),
         "viewOnce": view_once,
         "canvas": bool(row.canvas),
         "drawings": [{"id": d.id, "rev": d.rev} for d in row.drawings],

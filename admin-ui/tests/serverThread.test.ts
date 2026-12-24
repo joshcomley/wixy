@@ -2921,6 +2921,59 @@ describe("reply to a message (round 2 ruling item 10)", () => {
     view.teardown();
   });
 
+  it("a reply to selected words shows only them and sends where they are", async () => {
+    const target = fakeMessage({ seq: 1, sender: "Purdy", text: "meet at **noon** by the pier" });
+    getHistory.mockResolvedValue(emptyHistory({ messages: [target], cursor: 1 }));
+    sendMessage.mockResolvedValue({ ok: true, message: fakeMessage({ seq: 2, sender: "Josh", text: "ok" }) });
+    const view = mountServerThread({ identity: fakeIdentity("Josh"), hooks: fakeHooks(), win: fakeWindow(), onSettings: vi.fn() });
+    document.body.appendChild(view.element);
+    await view.attach(SESSION);
+
+    const range = document.createRange();
+    range.selectNodeContents(view.element.querySelector(".wx-srv-bubble-text strong")!);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-message-actions-trigger")?.click();
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-message-action-reply")?.click();
+    expect(view.element.querySelector(".wx-srv-reply-bar .wx-srv-quote-text")?.textContent).toBe("noon");
+
+    view.element.querySelector("textarea")!.value = "ok";
+    view.element.querySelector<HTMLButtonElement>(".wx-chat-send-button")?.click();
+    expect(sendMessage).toHaveBeenCalledWith(
+      SESSION,
+      expect.objectContaining({ replyToSeq: 1, replyQuote: { start: 10, end: 14 } }),
+    );
+    view.teardown();
+    view.element.remove();
+  });
+
+  it("deleting from the menu closes it at once, so the chat is not left dimmed and held", async () => {
+    getHistory.mockResolvedValue(emptyHistory({ messages: [fakeMessage({ seq: 1, sender: "Purdy", text: "bye" })], cursor: 1 }));
+    deleteMessage.mockReturnValue(new Promise(() => {}));
+    const view = mountServerThread({ identity: fakeIdentity("Josh"), hooks: fakeHooks(), win: fakeWindow(), onSettings: vi.fn() });
+    await view.attach(SESSION);
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-message-actions-trigger")?.click();
+    expect(view.element.querySelector(".wx-srv-message-actions-open")).not.toBeNull();
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-message-delete-confirm-button")?.click();
+    expect(view.element.querySelector(".wx-srv-message-actions-open")).toBeNull();
+    view.teardown();
+  });
+
+  it("draws a lone emoji large and up to three medium, but not one beside words", async () => {
+    const texts = ["❤️", "❤️❤️❤️", "love ❤️"];
+    getHistory.mockResolvedValue(
+      emptyHistory({ messages: texts.map((text, i) => fakeMessage({ seq: i + 1, sender: "Purdy", text })), cursor: 3 }),
+    );
+    const view = mountServerThread({ identity: fakeIdentity("Josh"), hooks: fakeHooks(), win: fakeWindow(), onSettings: vi.fn() });
+    await view.attach(SESSION);
+    expect([...view.element.querySelectorAll(".wx-srv-bubble-text")].map((el) => el.className)).toEqual([
+      "wx-srv-bubble-text wx-srv-emoji-one",
+      "wx-srv-bubble-text wx-srv-emoji-few",
+      "wx-srv-bubble-text",
+    ]);
+    view.teardown();
+  });
+
   it("shows 'You' in the reply bar when replying to the viewer's own message", async () => {
     const target = fakeMessage({ seq: 1, sender: "Josh", text: "my own message" });
     getHistory.mockResolvedValue(emptyHistory({ messages: [target], cursor: 1 }));

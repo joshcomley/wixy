@@ -167,6 +167,53 @@ class TestReplyToSendContract:
         finally:
             client.__exit__(None, None, None)
 
+    def test_reply_quote_is_checked_and_quotes_only_that_part(
+        self, storage_root: Path, wixy_repo_root: Path, pin_verifier: CmdPinVerifier
+    ) -> None:
+        client, headers = _unlocked_client(storage_root, wixy_repo_root, pin_verifier)
+        try:
+            target = _send(
+                client, headers, client_id="client-target-part", text="original message"
+            ).json()["message"]
+
+            def post(client_id: str, quote: Any) -> httpx.Response:
+                response: httpx.Response = client.post(
+                    "/api/admin/server/messages",
+                    headers=headers,
+                    json={
+                        "clientId": client_id,
+                        "sender": "Purdi",
+                        "deviceId": "device-part-1",
+                        "text": "a reply",
+                        "replyToSeq": target["seq"],
+                        "replyQuote": quote,
+                    },
+                )
+                return response
+
+            sent = post("client-reply-part", {"start": 9, "end": 16})
+            assert sent.status_code == 201
+            assert sent.json()["message"]["replyTo"] == {
+                "seq": target["seq"],
+                "sender": "Josh",
+                "text": "message",
+                "truncated": False,
+                "media": None,
+                "partial": True,
+            }
+            for bad in (
+                [9, 16],
+                {"start": 9},
+                {"start": True, "end": 5},
+                {"start": -1, "end": 5},
+                {"start": 5, "end": 5},
+                {"start": 0, "end": 2**63},
+                "9-16",
+            ):
+                assert post("client-reply-badq", bad).status_code == 422, bad
+        finally:
+            client.__exit__(None, None, None)
+
     def test_a_message_with_no_reply_to_seq_carries_a_null_replyto(
         self, storage_root: Path, wixy_repo_root: Path, pin_verifier: CmdPinVerifier
     ) -> None:

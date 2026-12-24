@@ -21,6 +21,7 @@ interface FixtureAttachment {
 
 interface FixtureCase {
   readonly name: string;
+  readonly quote?: { readonly start: number; readonly end: number };
   readonly target: {
     readonly sender: string;
     readonly text: string | null;
@@ -31,6 +32,7 @@ interface FixtureCase {
     readonly sender: string;
     readonly text: string | null;
     readonly truncated: boolean;
+    readonly partial?: boolean;
     readonly media: {
       readonly kind: AttachmentKind | "mixed";
       readonly count: number;
@@ -91,8 +93,9 @@ describe("replyToFromMessage — shared drift-guard fixture", () => {
   for (const testCase of fixture.cases) {
     it(`matches the server's reply_to_json for case "${testCase.name}"`, () => {
       const message = messageFromFixtureTarget(testCase.target);
-      const result = replyToFromMessage(message);
+      const result = replyToFromMessage(message, testCase.quote ?? null);
 
+      expect(result.partial ?? false).toBe(testCase.expected.partial ?? false);
       expect(result.sender).toBe(testCase.expected.sender);
       expect(result.text).toBe(testCase.expected.text);
       expect(result.truncated).toBe(testCase.expected.truncated);
@@ -124,6 +127,7 @@ describe("replyToFromMessage — shared drift-guard fixture", () => {
       "processing",
       "voice-note-duration",
       "view-once",
+      "partial-quote",
     ];
     for (const substring of requiredSubstrings) {
       expect([...names].some((n) => n.includes(substring)), `missing a ${substring} case`).toBe(true);
