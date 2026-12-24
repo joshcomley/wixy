@@ -2519,6 +2519,21 @@ screen as she sends it and on the other person's as it arrives. Nothing is sent 
   swallow it, so the lock still happens. `prefers-reduced-motion: reduce` skips the scene for a static starfield.
 - **Tests.** `admin-ui/tests/server/goodnight{Match,Dither,Timeline,Scene}.test.ts`, `threadGoodnight.test.ts`.
 
+### Christmas gift (workspace 72)
+
+See [the gift brief](../../spec/server-chat/gifty.md). In the private thread, a new text-only
+`giftygifty` or `gifty-gifty` message from Cupcake shows the gift for Cupcake and Bubble.
+`server/gift/index.ts` checks the display names, full text and two-minute freshness window.
+History offers a button without starting the scene. The ordinary message remains in the store.
+The scene uses local SVG and canvas artwork and respects reduced motion. Normal idle lock stays
+active. Lock, teardown, wipe and deletion remove the scene.
+
+Bubble’s first tap opens the scene locally and sends the message number to `POST server/gift/open`.
+Cupcake’s matching scene listens for the temporary `gift_open` signal. Display names are UI
+conventions. Any unlocked participant can submit a cue, which cannot launch a scene or change
+a message. A lost cue leaves Cupcake able to close the scene and use the message button.
+Replay is local. See [contracts](contracts.md) and `e2e/tests/server-gift.spec.ts`.
+
 ## 23. Adventure Time: the globe holiday game, server half (workspace 00056; spec `spec/server-chat/08-adventure-time.md`, decisions/00192, Inv 56)
 
 The header's ... menu has **Adventure Time**: one person spins a globe sideways, the other sees the finger as a

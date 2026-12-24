@@ -840,6 +840,7 @@ def create_app(
     app.state.livechat_wyr_pool = wyr_pool
     app.state.livechat_wyr_demand = wyr_demand
     app.state.livechat_drawing_live_limiter = livechat_drawing_live_limiter
+    app.state.livechat_gift_limiter = SlidingWindowRateLimiter(max_events=5, window_s=10.0)
     app.state.livechat_adventure_bank = resolved_adventure_bank
     app.state.livechat_adventure_runner = livechat_adventure_runner
     app.state.livechat_adventure_live_limiter = livechat_adventure_live_limiter

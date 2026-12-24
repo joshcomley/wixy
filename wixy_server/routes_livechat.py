@@ -1168,6 +1168,11 @@ class AppendDrawingStrokeIn(BaseModel):
     points: list[list[StrictInt]]
 
 
+class GiftOpenIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seq: StrictInt = Field(ge=1, le=MAX_LIVE_ANCHOR_SEQ)
+
+
 class LiveDrawingIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1768,6 +1773,25 @@ def _live_relay_budget_key(request: Request, auth: ServerAuth) -> str:
         return f"grant:{auth.grant_id}"
     token = request.headers.get(SERVER_TOKEN_HEADER, "")
     return "token:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+@router.post("/gift/open", response_model=None)
+async def post_gift_open(body: GiftOpenIn, request: Request) -> JSONResponse:
+    """A best-effort cue for an already visible gift. No message lookup or retained state."""
+    auth = await require_server_token(request)
+    limiter: SlidingWindowRateLimiter = request.app.state.livechat_gift_limiter
+    retry_after = limiter.hit(_live_relay_budget_key(request, auth))
+    if retry_after is not None:
+        seconds = max(1, math.ceil(retry_after))
+        return JSONResponse(
+            status_code=429,
+            content={"error": "rate_limited", "retryAfterS": seconds},
+            headers={"Retry-After": str(seconds)},
+        )
+
+    broker: DrawingBroker = request.app.state.livechat_drawing_broker
+    broker.publish({"seq": body.seq}, "gift_open")
+    return JSONResponse(content={"ok": True})
 
 
 @router.post("/drawings/live", response_model=None)

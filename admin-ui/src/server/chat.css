@@ -2212,6 +2212,16 @@ dialog.wx-srv-game-pictures[open] {
   border: 1px solid var(--wx-border);
 }
 
+.wx-srv-gift-button {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 8px;
+  min-height: 44px;
+  cursor: pointer;
+}
+
 .wx-srv-bubble-sender {
   font: 600 0.6875rem/1 system-ui, sans-serif;
   color: var(--wx-muted);
