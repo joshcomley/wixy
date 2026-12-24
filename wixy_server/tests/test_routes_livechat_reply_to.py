@@ -14,14 +14,17 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+from wixy_server import routes_livechat
 from wixy_server.app import create_app
 from wixy_server.livechat import media_queue as livechat_media_queue
 from wixy_server.livechat.models import AttachmentResult
+from wixy_server.livechat.notifier import LiveChatNotifier
 from wixy_server.livechat.pinclient import CmdPinVerifier
 from wixy_server.livechat.store import LiveChatStore
-from wixy_server.livechat.tokens import UNLOCK_GUARD_HEADER, UNLOCK_GUARD_VALUE
+from wixy_server.livechat.tokens import UNLOCK_GUARD_HEADER, UNLOCK_GUARD_VALUE, ServerAuth
 from wixy_server.tests.fake_cmd import FakeCmdState, create_fake_cmd_app
 
 TEST_APP_KEY = "wixy-livechat"
@@ -137,6 +140,63 @@ def _send(
 
 
 class TestReplyToSendContract:
+    @pytest.mark.parametrize("route", ["messages", "messages/view-once"])
+    @pytest.mark.parametrize("quote", [None, {"start": 0, "end": 1, "text": "words"}])
+    def test_present_reply_quote_requires_exact_range_shape(
+        self, route: str, quote: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def authorize(_request: Request) -> ServerAuth:
+            return ServerAuth(email="", exp=1_800_000_000)
+
+        monkeypatch.setattr(routes_livechat, "require_server_token", authorize)
+        app = FastAPI()
+        app.include_router(routes_livechat.router)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            response = client.post(
+                f"/api/admin/server/{route}",
+                json={
+                    "clientId": "client-range-shape",
+                    "deviceId": "device-range-shape",
+                    "sender": "Purdy",
+                    "text": "reply",
+                    "attachmentId": "0" * 32,
+                    "replyToSeq": 1,
+                    "replyQuote": quote,
+                },
+            )
+        assert response.status_code == 422
+        assert response.json()["error"] == "invalid"
+
+    def test_out_of_bounds_reply_quote_falls_back_without_binding_huge_integers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def authorize(_request: Request) -> ServerAuth:
+            return ServerAuth(email="", exp=1_800_000_000)
+
+        monkeypatch.setattr(routes_livechat, "require_server_token", authorize)
+        app = FastAPI()
+        app.include_router(routes_livechat.router)
+        app.state.livechat_store = LiveChatStore(tmp_path / "server.db")
+        app.state.livechat_notifier = LiveChatNotifier()
+        app.state.livechat_message_hooks = []
+        app.state.background_tasks = None
+        app.state.livechat_secret = b"test"
+        with TestClient(app) as client:
+            target = _send(client, {}, client_id="client-source-range", text="the entire target")
+            response = client.post(
+                "/api/admin/server/messages",
+                json={
+                    "clientId": "client-huge-range",
+                    "deviceId": "device-range-shape",
+                    "sender": "Purdy",
+                    "text": "reply",
+                    "replyToSeq": target.json()["message"]["seq"],
+                    "replyQuote": {"start": 0, "end": 2**63},
+                },
+            )
+        assert response.status_code == 201
+        assert response.json()["message"]["replyTo"]["text"] == "the entire target"
+
     def test_reply_to_seq_is_accepted_and_the_response_carries_a_replyto(
         self, storage_root: Path, wixy_repo_root: Path, pin_verifier: CmdPinVerifier
     ) -> None:
@@ -206,7 +266,6 @@ class TestReplyToSendContract:
                 {"start": True, "end": 5},
                 {"start": -1, "end": 5},
                 {"start": 5, "end": 5},
-                {"start": 0, "end": 2**63},
                 "9-16",
             ):
                 assert post("client-reply-badq", bad).status_code == 422, bad

@@ -397,6 +397,26 @@ describe("recording a live voice note", () => {
     view.teardown();
   });
 
+  it.each([false, true])("a wipe while the message is being sent leaves it deletable and never redraws it (cancelled first: %s)", async (cancelledFirst) => {
+    const { view } = await mount();
+    let answer!: (result: SendMessageResult) => void;
+    sendMessage.mockReturnValue(new Promise<SendMessageResult>((resolve) => { answer = resolve; }));
+    await startLive(view);
+    if (cancelledFirst) recorderOptions().onCancel?.();
+    view.handleStreamEvent({ type: "wiped" } as Parameters<typeof view.handleStreamEvent>[0]);
+    const sent = sentLive();
+    if (!sent.ok) throw new Error("expected a sent message");
+    answer(sent);
+    await flush();
+    expect(view.element.querySelector(".wx-srv-voice-live")).toBeNull();
+    expect(deleteMessage).toHaveBeenCalledTimes(cancelledFirst ? 1 : 0);
+    if (!cancelledFirst) recorderOptions().onCancel?.();
+    await flush();
+    expect(deleteMessage).toHaveBeenCalledOnce();
+    expect(deleteMessage).toHaveBeenCalledWith(SESSION, sent.message.seq);
+    view.teardown();
+  });
+
   it("Stop completes the upload and sends nothing more: the message already went out", async () => {
     const { view } = await mount();
     sendMessage.mockResolvedValue(sentLive());

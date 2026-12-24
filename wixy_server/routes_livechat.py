@@ -663,12 +663,12 @@ MAX_MESSAGE_TEXT_CHARS = 200_000
 def _parse_reply_quote(raw: Any) -> tuple[int, int] | None:
     """`{"start", "end"}` as a range, or `None` when it is not a well-formed one. Whether it fits
     the quoted message is the store's call, made against the live row."""
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or raw.keys() != {"start", "end"}:
         return None
     start, end = raw.get("start"), raw.get("end")
     if type(start) is not int or type(end) is not int:  # `type`, so a boolean is refused
         return None
-    return (start, end) if 0 <= start < end <= _SQLITE_MAX_INTEGER else None
+    return (start, end) if 0 <= start < end else None
 
 
 @router.post("/messages", response_model=None)
@@ -702,7 +702,7 @@ async def send_message(body: SendMessageIn, request: Request) -> JSONResponse:
             return _invalid("replyToSeq must be an integer >= 1")
         reply_to_seq = body.replyToSeq
     reply_quote = _parse_reply_quote(body.replyQuote)
-    if body.replyQuote is not None and reply_quote is None:
+    if "replyQuote" in body.model_fields_set and reply_quote is None:
         return _invalid("replyQuote must be {start, end} with 0 <= start < end")
     wyr_seq: int | None = None
     if body.wyrSeq is not None:
@@ -863,7 +863,7 @@ async def send_view_once_message(body: SendViewOnceMessageIn, request: Request) 
             return _invalid("replyToSeq must be an integer >= 1")
         reply_to_seq = body.replyToSeq
     reply_quote = _parse_reply_quote(body.replyQuote)
-    if body.replyQuote is not None and reply_quote is None:
+    if "replyQuote" in body.model_fields_set and reply_quote is None:
         return _invalid("replyQuote must be {start, end} with 0 <= start < end")
 
     store: LiveChatStore = request.app.state.livechat_store

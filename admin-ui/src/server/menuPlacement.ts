@@ -44,6 +44,18 @@ export function placeMenu(input: MenuPlacementInput): MenuPlacement {
     below: area.bottom - GAP_PX - (clearBottom + GAP_PX),
   });
   let { above, below } = room();
+  if (above < menu.height && below < menu.height) {
+    const top = Math.max(area.top + GAP_PX, Math.min(clearTop, area.bottom - GAP_PX - menu.height));
+    const left = message.left - GAP_PX - menu.width;
+    const right = message.right + GAP_PX;
+    if (top + menu.height <= area.bottom - GAP_PX) {
+      const fitsLeft = left >= area.left + GAP_PX;
+      const fitsRight = right + menu.width <= area.right - GAP_PX;
+      if (fitsLeft || fitsRight) {
+        return { left: fitsLeft && (align === "left" || !fitsRight) ? left : right, top, maxHeight: null };
+      }
+    }
+  }
   if (Math.max(above, below) < Math.min(menu.height, MIN_ROOM_PX)) {
     // The message fills the screen. Cover some of it, but never the place that was pressed; with
     // no press, keep its first line in view.
