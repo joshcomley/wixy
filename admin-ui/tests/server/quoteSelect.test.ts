@@ -108,6 +108,28 @@ describe("replying to selected words", () => {
     select.teardown();
   });
 
+  it("copies the visible selected text across a Markdown link", async () => {
+    const { words, bar, select } = mount("before [the page](https://example.test/hidden) after this");
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const range = document.createRange();
+      range.setStart(words.querySelector("a")!.firstChild!, 4);
+      range.setEnd(words.querySelector("p")!.lastChild!, 6);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      bar.querySelector<HTMLButtonElement>(".wx-srv-quote-select-copy")!.click();
+      expect(writeText).toHaveBeenCalledWith("page after");
+      await Promise.resolve();
+    } finally {
+      select.teardown();
+      if (clipboard === undefined) Reflect.deleteProperty(navigator, "clipboard");
+      else Object.defineProperty(navigator, "clipboard", clipboard);
+    }
+  });
+
   it("Select text: one tap picks a word, a second extends to it in either direction", () => {
     const { bubble, words, select, bar, tap } = mount();
     select.begin(bubble);

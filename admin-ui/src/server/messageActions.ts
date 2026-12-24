@@ -485,6 +485,7 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     menu.hidden = true;
     confirmation.hidden = true;
     infoPane.hidden = true;
+    copyError.hidden = true;
     actions.hidden = false;
     fullPicker.hidden = true;
     backdrop.hidden = true;
@@ -609,16 +610,20 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     copy.className = "wx-srv-message-action-copy";
     copy.textContent = "Copy text";
     copy.setAttribute("role", "menuitem");
+    const showCopyError = (text: string): void => {
+      if (menu.hidden) return;
+      copyError.textContent = text;
+      copyError.hidden = false;
+      place();
+    };
     copy.addEventListener("click", () => {
       const clipboard = win.navigator.clipboard;
       if (clipboard === undefined) {
-        copyError.textContent = "Copying isn't available on this device.";
-        copyError.hidden = false;
+        showCopyError("Copying isn't available on this device.");
         return;
       }
       void clipboard.writeText(message.text ?? "").then(close).catch(() => {
-        copyError.textContent = "Couldn't copy the message.";
-        copyError.hidden = false;
+        showCopyError("Couldn't copy the message.");
       });
     });
     actions.appendChild(copy);
@@ -753,6 +758,8 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
   const onContextMenu = (event: MouseEvent): void => {
     if (bubble.classList.contains(SELECTING_CLASS)) return; // the phone's own word selection
     event.preventDefault();
+    const pointer = event as PointerEvent;
+    if (pointer.pointerType === "touch" && pointer.isPrimary === false) return;
     const { clientX: x, clientY: y } = event;
     open(x === 0 && y === 0 ? null : { x, y }); // the keyboard's menu key has no position
   };
@@ -775,7 +782,7 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     return event.pointerType === "touch" && (event.isPrimary || event.pointerId === touchPointer);
   }
   const onPointerDown = (event: PointerEvent): void => {
-    if (event.pointerType !== "touch" || bubble.classList.contains(SELECTING_CLASS)) return;
+    if (event.pointerType !== "touch" || event.isPrimary === false || bubble.classList.contains(SELECTING_CLASS)) return;
     if (touchPointer !== null && !openingFingerGone(event)) return; // a second finger
     touchPointer = event.pointerId;
     documentRef.addEventListener("pointerup", onPointerEnd, true);
@@ -856,7 +863,10 @@ export function mountMessageActions(deps: MessageActionsDeps): MessageActionsCon
     update(next: Message): void {
       message = next;
       syncPicker();
-      if (!infoPane.hidden) renderInfo();
+      if (!infoPane.hidden) {
+        renderInfo();
+        place();
+      }
     },
     teardown(): void {
       close();

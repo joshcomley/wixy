@@ -101,6 +101,28 @@ describe("Server message action menu proof", () => {
     controller.teardown();
   });
 
+  it("fits the menu again when a clipboard error makes it taller", () => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    const viewport = Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 0, width: 390, height: 400 });
+    const original = Object.getOwnPropertyDescriptor(window, "visualViewport");
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+    const { bubble, controller } = mount("hello");
+    try {
+      const menu = bubble.querySelector<HTMLElement>(".wx-srv-message-actions")!;
+      const error = bubble.querySelector<HTMLElement>(".wx-srv-message-action-error")!;
+      bubble.getBoundingClientRect = () => new DOMRect(10, 130, 300, 40);
+      menu.getBoundingClientRect = () => new DOMRect(0, 0, 280, error.hidden ? 160 : 240);
+      bubble.querySelector<HTMLButtonElement>(".wx-srv-message-actions-trigger")!.click();
+      expect(menu.style.maxHeight).toBe("");
+      bubble.querySelector<HTMLButtonElement>(".wx-srv-message-action-copy")!.click();
+      expect(menu.style.maxHeight).toBe("214px");
+    } finally {
+      controller.teardown();
+      if (original === undefined) Reflect.deleteProperty(window, "visualViewport");
+      else Object.defineProperty(window, "visualViewport", original);
+    }
+  });
+
   it("omits Copy for media-only messages and shows clipboard failure", async () => {
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -425,6 +447,26 @@ describe("Server message action menu: opened by holding a message", () => {
     touch(bubble, "pointerup");
     expect(menu.classList.contains("wx-srv-message-actions-arming")).toBe(false);
     controller.teardown();
+  });
+
+  it("ignores a second finger holding another message while the menu is armed", () => {
+    vi.useFakeTimers();
+    const first = mount("first message");
+    const second = mount("second message");
+    try {
+      touch(first.bubble, "pointerdown");
+      vi.advanceTimersByTime(500);
+      touch(second.bubble, "pointerdown", 2);
+      vi.advanceTimersByTime(500);
+      const secondMenu = second.bubble.querySelector<HTMLElement>(".wx-srv-message-actions")!;
+      expect(secondMenu.hidden).toBe(true);
+      touch(second.bubble, "contextmenu", 2);
+      expect(secondMenu.hidden).toBe(true);
+      expect(first.bubble.querySelector(".wx-srv-message-actions-arming")).not.toBeNull();
+    } finally {
+      second.controller.teardown();
+      first.controller.teardown();
+    }
   });
 
   it("recovers when the browser never reports the opening finger lifting", () => {
