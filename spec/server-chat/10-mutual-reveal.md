@@ -15,3 +15,9 @@ Require the existing unlocked session for every operation. No answer or length i
 ## Verification and delivery
 
 Exercise secrecy, seat binding, races, deadline boundary, reconnect, deletion and wipe. Check both narrow and wide layouts and keyboard controls. Update contracts, rebuild committed assets and run focused checks. The workspace lead owns the delivery merge, required checks, release verification and post-release review and audit follow-up. Record the confirmed merge SHA before closing the workspace task.
+
+## Theme
+
+The pinned controls and completed pair follow the admin shell's Light, Dark
+or System choice on each device. Keep the ink bars black in both themes.
+A live theme change preserves the draft, countdown and reveal state.
