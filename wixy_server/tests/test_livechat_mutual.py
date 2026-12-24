@@ -1,14 +1,19 @@
 """No answer, including one's own, is published before a matching pair of taps."""
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import cast
 
 import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from wixy_server.livechat.notifier import LiveChatNotifier
 from wixy_server.livechat.pinclient import CmdPinVerifier
 from wixy_server.livechat.store import LiveChatStore, MutualConflict
+from wixy_server.livechat.tokens import SERVER_TOKEN_HEADER, mint_unlock_token
+from wixy_server.routes_livechat import router
 from wixy_server.tests.test_livechat_view_once import (  # noqa: F401
     _dev_no_auth,
     fake_cmd_state,
@@ -153,3 +158,37 @@ def test_upgrade_v25_preserves_chat(tmp_path: Path) -> None:
     assert rows[0].text == "Dinner?"
     assert rows[1].mutual and rows[1].mutual.answers is None
     assert "Soup" not in repr(rows)
+
+
+def test_unicode_answer_at_character_limit(store: LiveChatStore) -> None:
+    app = FastAPI()
+    app.include_router(router)
+    app.state.livechat_store = store
+    app.state.livechat_notifier = LiveChatNotifier()
+    app.state.livechat_secret = b"x" * 32
+    token, _ = mint_unlock_token(app.state.livechat_secret, email="", now=time.time())
+    headers = {SERVER_TOKEN_HEADER: token}
+    answer = "👩‍🍳" + "🙂" * 197
+    a = dict(sender="Josh", deviceId="device-one")
+    b = dict(sender="Sam", deviceId="device-two")
+    with TestClient(app) as client:
+        url = BASE + "/mutual"
+        for invalid in (answer + "🙂", "fish\x00chips"):
+            invalid_response = client.post(
+                url, headers=headers, json=dict(**a, seq=None, answer=invalid)
+            )
+            assert invalid_response.status_code == 422
+        first = client.post(url, headers=headers, json=dict(**a, seq=None, answer=answer))
+        assert first.status_code == 200, first.text
+        seq = first.json()["message"]["seq"]
+        assert first.json()["message"]["mutual"]["answers"] is None
+        second = client.post(
+            url, headers=headers, json=dict(**b, seq=seq, answer="fish\u00a0and chips")
+        )
+        assert second.status_code == 200, second.text
+        assert (
+            client.post(url, headers=headers, json=dict(**a, seq=seq, answer=None)).status_code
+            == 200
+        )
+        final = client.post(url, headers=headers, json=dict(**b, seq=seq, answer=None))
+        assert final.json()["message"]["mutual"]["answers"] == [answer, "fish\u00a0and chips"]

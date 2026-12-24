@@ -1851,7 +1851,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   }
 
   const mutual = createMutualReveal(documentRef, identity, () => currentSession,
-    () => hooks.lockNow("unauthorized"));
+    () => hooks.lockNow("unauthorized"), seq => deletedSeqs.has(seq));
   let animateMutual: number | null = null;
   mutualItem.onclick = () => {
     closeMoreMenu();
