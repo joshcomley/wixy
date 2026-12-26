@@ -105,7 +105,7 @@ export const createServerChatView: CreateServerChatView = (deps) => {
         }
         thread.handleStreamEvent(event);
       },
-      { win },
+      { win, voiceAfter: thread.voiceCursor },
     );
   }
 

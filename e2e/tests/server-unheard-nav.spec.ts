@@ -62,6 +62,65 @@ async function expectRealTarget(page: Page, locator: Locator, what: string): Pro
   expect(hit, `${what} is what a tap at its centre hits`).toBe(true);
 }
 
+test("listening, transcribing and Dismiss all sync in two tabs and an independent browser", async ({ browser }) => {
+  const options = { viewport: { width: 360, height: 780 }, hasTouch: true };
+  const local = await browser.newContext(options);
+  const remote = await browser.newContext(options);
+  try {
+    for (const context of [local, remote]) {
+      await context.addInitScript(() => {
+        localStorage.setItem("wx-srv-voice-heard", JSON.stringify({ since: 0, ids: [] }));
+      });
+    }
+    const [first, second, other] = await Promise.all([local.newPage(), local.newPage(), remote.newPage()]);
+    const config = await first.request.post("/test/server/transcribe-config", {
+      data: { private: true, text: "The words from the second note." },
+    });
+    expect(config.ok()).toBe(true);
+    const played = await seedVoice(first);
+    const transcribed = await seedVoice(first);
+    await seedVoice(first);
+    await seedVoice(first);
+    await seedText(first, "push notes above the viewport", 30);
+    await unlockServer(first, "Josh");
+    await Promise.all([unlockServer(second, "Josh"), unlockServer(other, "Josh")]);
+    const tab = (p: Page) => p.locator(".wx-srv-unheard-tab");
+    const list = (p: Page) => p.locator(".wx-srv-unheard-item");
+    for (const page of [first, second, other]) await expect(tab(page)).toHaveText("4 unread voice notes");
+    await second.bringToFront();
+    await tab(second).click();
+    await expect(list(second)).toHaveCount(4);
+    await first.bringToFront();
+    await tab(first).click();
+    await humanPause(first);
+    await first.locator(`.wx-srv-unheard-item[data-message-seq="${played}"] .wx-srv-voice-play`).click();
+    await expect(list(second)).toHaveCount(3, { timeout: 15_000 });
+    await expect(tab(other)).toHaveText("3 unread voice notes");
+    await first.locator(`.wx-srv-unheard-item[data-message-seq="${transcribed}"]`)
+      .getByRole("button", { name: "Transcribe this voice note" }).click();
+    await expect(noteBubble(first, transcribed).locator(".wx-srv-transcript-text")).toHaveText("The words from the second note.");
+    await expect(list(second)).toHaveCount(2);
+    await expect(tab(other)).toHaveText("2 unread voice notes");
+    await second.bringToFront();
+    const all = second.getByRole("button", { name: "Dismiss all", exact: true });
+    await expectRealTarget(second, all, "Dismiss all");
+    await expectRealTarget(second, second.locator(".wx-srv-unheard-close"), "Back to chat");
+    await all.click();
+    await expect(list(first)).toHaveCount(0);
+    await expect(second.locator(".wx-srv-unheard-empty")).toBeVisible();
+    await expect(tab(other)).toBeHidden();
+    // A clean cache forces the third window to restore all four reads from history.
+    await other.evaluate(() => localStorage.clear());
+    await unlockServer(other, "Josh");
+    await expect(noteBubble(other, played)).toHaveCount(1);
+    await expect(tab(other)).toBeHidden();
+    await seedVoice(first);
+    await expect(list(second)).toHaveCount(1);
+  } finally {
+    await Promise.all([local.close(), remote.close()]);
+  }
+});
+
 for (const viewport of [
   { width: 390, height: 844 },
   { width: 360, height: 780 },

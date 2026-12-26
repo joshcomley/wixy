@@ -256,6 +256,102 @@ def _message_attachment(client: TestClient, headers: dict[str, str], att_id: str
     raise AssertionError(f"attachment {att_id} not in history")
 
 
+class TestVoiceHeard:
+    def test_two_accounts_same_history_independent_reads(
+        self, make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from wixy_server import routes_livechat
+
+        env = make_env()
+        email = "reader@example.org"
+
+        async def authorize(request: Any) -> ServerAuth:
+            return ServerAuth(email=email, exp=int(time.time()) + 60)
+
+        monkeypatch.setattr(routes_livechat, "require_server_token", authorize)
+        with TestClient(env.app) as client:
+            note = _seed_voice(env)
+            path = "/api/admin/server/messages"
+            assert (
+                client.post(
+                    "/api/admin/server/voice-heard", json={"ids": [note.att_id]}
+                ).status_code
+                == 204
+            )
+            mine = client.get(path).json()
+            assert mine["voiceHeard"]["ids"] == [note.att_id]
+            email = "someone@example.org"
+            other = client.get(path).json()
+            assert other["voiceHeard"]["scope"] != mine["voiceHeard"]["scope"]
+            assert other["voiceHeard"]["ids"] == []
+            assert other["voiceHeard"]["cursor"] == 0
+            assert other["cursor"] == mine["cursor"]
+            assert "voiceHeard" not in other["messages"][0]
+            email = "READER@example.org"
+            older = client.get(path, params={"around": note.seq}).json()
+            assert older["voiceHeard"]["ids"] == [note.att_id]
+            assert older["voiceHeard"]["cursor"] is None
+
+    def test_private_snapshot_replay_and_erasure(self, make_env: Callable[..., Env]) -> None:
+        env = make_env()
+        path = "/api/admin/server/voice-heard"
+        history = "/api/admin/server/messages"
+        with TestClient(env.app) as client:
+            first, second = _seed_voice(env), _seed_voice(env)
+            unsent = _seed_voice(env, send=False)
+            photo = _seed_voice(env, kind="photo")
+            assert first.seq is not None
+            body = {"ids": [first.att_id, first.att_id, unsent.att_id, photo.att_id, "gone"]}
+            assert client.post(path, json=body).status_code == 401
+            headers = _unlock(client)
+            before = client.get(history, headers=headers).json()
+            for ids in [body["ids"], [second.att_id], [first.att_id]]:
+                assert client.post(path, headers=headers, json={"ids": ids}).status_code == 204
+            assert client.post(path, headers=headers, json={"ids": ["a"] * 257}).status_code == 422
+            assert (
+                client.post(path, headers=headers, json={**body, "scope": "x"}).status_code == 422
+            )
+            after = client.get(history, headers=headers).json()
+            assert before["cursor"] == after["cursor"]
+            inbox = after["voiceHeard"]
+            assert set(inbox["ids"]) == {first.att_id, second.att_id}
+            assert env.store.voice_heard_after("someone-else", 0) == []
+            assert env.store.voice_heard_after(inbox["scope"], inbox["cursor"]) == []
+            assert len(env.store.voice_heard_after(inbox["scope"], 0)) == 2
+            env.store.delete_message(seq=first.seq, now=time.time())
+            assert client.get(history, headers=headers).json()["voiceHeard"]["ids"] == [
+                second.att_id
+            ]
+            env.store.wipe(now=time.time())
+            assert env.store.voice_heard_after(inbox["scope"], 0) == []
+
+    @pytest.mark.anyio
+    async def test_private_stream_keeps_shared_cursor(self, make_env: Callable[..., Env]) -> None:
+        env = make_env()
+        note = _seed_voice(env)
+        with TestClient(env.app) as client:
+            headers = _unlock(client)
+            page = client.get("/api/admin/server/messages", headers=headers).json()
+            client.post(
+                "/api/admin/server/voice-heard", headers=headers, json={"ids": [note.att_id]}
+            )
+        gen = _stream_events(
+            env.store,
+            LiveChatNotifier(),
+            env.app.state.livechat_secret,
+            ServerAuth("", int(time.time()) + 60),
+            page["cursor"],
+            voice_after=page["voiceHeard"]["cursor"],
+        )
+        try:
+            with anyio.fail_after(2):
+                frame = await anext(gen)
+            assert frame.startswith("event: voice_heard\n")
+            assert json.loads(frame.split("data: ", 1)[1])["ids"] == [note.att_id]
+        finally:
+            await gen.aclose()
+
+
 class TestTranscribeFlow:
     def test_accepts_asynchronously_then_stores_and_serves_the_transcript(
         self, make_env: Callable[..., Env], caplog: pytest.LogCaptureFixture

@@ -13,6 +13,7 @@ PIN attempts against the owner.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import math
@@ -490,6 +491,28 @@ async def revoke_all_device_grants(request: Request) -> Response:
 # ---------------------------------------------------------------------------
 
 
+def _voice_scope(secret: bytes, auth: ServerAuth) -> str:
+    """Stable browser cache namespace. Never accept the owner's identity from a client."""
+    return hmac.digest(secret, b"voice-heard\0" + auth.email.casefold().encode(), "sha256").hex()
+
+
+class VoiceHeardIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[str] = Field(min_length=1, max_length=256)
+
+
+@router.post("/voice-heard")
+async def mark_voice_heard(body: VoiceHeardIn, request: Request) -> Response:
+    auth = await require_server_token(request)
+    if any(not 1 <= len(item) <= 128 for item in body.ids):
+        raise HTTPException(status_code=422, detail="invalid attachment id")
+    store: LiveChatStore = request.app.state.livechat_store
+    scope = _voice_scope(request.app.state.livechat_secret, auth)
+    if await anyio.to_thread.run_sync(store.mark_voice_heard, scope, body.ids):
+        request.app.state.livechat_notifier.publish()
+    return Response(status_code=204)
+
+
 @router.get("/messages", response_model=None)
 async def get_history(
     request: Request,
@@ -511,6 +534,20 @@ async def get_history(
     secret: bytes = request.app.state.livechat_secret
     signer = MediaSigner.for_auth(secret, auth)
 
+    scope = _voice_scope(secret, auth)
+    # Start replay BEFORE reading the newest messages. Otherwise a new note and a
+    # read in the gap could both miss the page, but only the message would replay.
+    voice_cursor = (
+        await anyio.to_thread.run_sync(store.voice_heard_cursor, scope)
+        if before is None and around is None and after is None
+        else None
+    )
+
+    async def _heard(rows: list[MessageRow]) -> JsonObject:
+        ids = [a.id for row in rows for a in row.attachments if a.kind == "voice"]
+        heard = await anyio.to_thread.run_sync(store.voice_heard_ids, scope, ids) if ids else []
+        return {"scope": scope, "cursor": voice_cursor, "ids": list(heard)}
+
     def _neighbourhood() -> tuple[list[MessageRow], bool, bool, int]:
         if around is not None:
             return store.list_messages_around(seq=around, limit=limit)
@@ -521,6 +558,7 @@ async def get_history(
         rows, has_older, has_newer, position = await anyio.to_thread.run_sync(_neighbourhood)
         return {
             "messages": [message_json(m, signer) for m in rows],
+            "voiceHeard": await _heard(rows),
             "hasMore": has_older,
             "hasNewer": has_newer,
             "cursor": position,
@@ -536,6 +574,7 @@ async def get_history(
     return {
         **({"pendingMutual": message_json(pending, signer)} if pending else {}),
         "messages": [message_json(m, signer) for m in messages],
+        "voiceHeard": await _heard(messages),
         "hasMore": has_more,
         "cursor": cursor,
     }
@@ -1880,6 +1919,7 @@ async def _stream_events(
     auth: ServerAuth,
     after: int,
     live_queue: LiveDrawingQueue | None = None,
+    voice_after: int | None = None,
 ) -> AsyncGenerator[str]:
     """§3's per-connection loop. Typed as the more specific `AsyncGenerator` (not
     just `AsyncIterator`) so a test can drive this directly and `.aclose()` it —
@@ -1894,6 +1934,7 @@ async def _stream_events(
     this function — this file's own `stream()` route aside — keeps working unchanged;
     only `stream()` passes the broker-registered one that can actually receive frames."""
     cursor = after
+    voice_scope = _voice_scope(secret, auth)
     last_ping = anyio.current_time()
     grant_id = auth.grant_id
     queue = live_queue if live_queue is not None else LiveDrawingQueue()
@@ -1938,6 +1979,20 @@ async def _stream_events(
         if anyio.current_time() - last_ping >= _PING_INTERVAL_S:
             last_ping = anyio.current_time()
             yield ": ping\n\n"
+
+        # Only clients with an inbox snapshot opt in. No SSE id, shared event,
+        # sender notification or message update is produced by a read.
+        if voice_after is not None:
+            markers = await anyio.to_thread.run_sync(
+                store.voice_heard_after, voice_scope, voice_after
+            )
+            if markers:
+                voice_after = markers[-1][0]
+                yield _format_sse(
+                    "voice_heard", {"cursor": voice_after, "ids": [item[1] for item in markers]}
+                )
+                if len(markers) == 256:
+                    continue
 
         events = await anyio.to_thread.run_sync(store.events_after, cursor)
 
@@ -2009,8 +2064,12 @@ async def _stream_events(
 
 
 @router.get("/stream")
-async def stream(request: Request, after: int = 0) -> StreamingResponse:
+async def stream(
+    request: Request, after: int = 0, voiceAfter: int | None = None
+) -> StreamingResponse:
     auth = await require_server_token(request)
+    if voiceAfter is not None and not 0 <= voiceAfter <= _SQLITE_MAX_INTEGER:
+        raise HTTPException(status_code=422, detail="invalid voice cursor")
     store: LiveChatStore = request.app.state.livechat_store
     notifier: LiveChatNotifier = request.app.state.livechat_notifier
     secret: bytes = request.app.state.livechat_secret
@@ -2019,7 +2078,9 @@ async def stream(request: Request, after: int = 0) -> StreamingResponse:
     async def _events() -> AsyncIterator[str]:
         conn_id, live_queue = broker.register()
         try:
-            async for payload in _stream_events(store, notifier, secret, auth, after, live_queue):
+            async for payload in _stream_events(
+                store, notifier, secret, auth, after, live_queue, voiceAfter
+            ):
                 yield payload
         finally:
             # Runs on client disconnect too: Starlette closes this generator

@@ -1,73 +1,95 @@
-// Which received voice notes this device has listened to (or dismissed). Per-device, like the
-// other chat preferences: the server never learns what was heard, and nothing here is sent
-// anywhere. Anything unreadable degrades to "nothing remembered" — never to a thrown error.
-
+// An unlocked listener's optimistic cache. The account snapshot and live stream
+// remain authoritative even with browser storage blocked or two simultaneous writers.
 const KEY = "wx-srv-voice-heard";
-/** Oldest entries fall off past this many remembered notes. */
 export const HEARD_MAX_IDS = 1000;
-/** A note counts as listened to once playback reaches this share of its length. */
 export const HEARD_THRESHOLD = 0.9;
-
-export interface HeardStore {
-  /** Epoch seconds before which a voice note is never treated as unheard: the first moment this
-   * device ran the feature, so a whole history of old notes does not appear as unheard at once. */
-  since(): number;
-  isHeard(attachmentId: string): boolean;
-  /** Listened to, transcribed, or dismissed — all the same thing: no longer unheard. */
-  markHeard(attachmentId: string): void;
-}
 
 interface Persisted {
   since: number;
   ids: string[];
 }
 
-export function createHeardStore(win: Window, nowMs: () => number = () => Date.now()): HeardStore {
-  let state: Persisted | null = null;
+function parse(raw: string | null): Persisted | null {
+  try {
+    const value = raw === null ? null : JSON.parse(raw);
+    if (!Number.isFinite(value?.since) || !Array.isArray(value.ids)) return null;
+    return {
+      since: value.since,
+      ids: value.ids.filter((id: unknown) => typeof id === "string").slice(-HEARD_MAX_IDS),
+    };
+  } catch {
+    return null;
+  }
+}
 
-  function load(): Persisted {
-    if (state !== null) return state;
-    let parsed: Persisted | null = null;
-    try {
-      const raw = win.localStorage.getItem(KEY);
-      if (raw !== null) {
-        const value: unknown = JSON.parse(raw);
-        if (typeof value === "object" && value !== null) {
-          const record = value as { since?: unknown; ids?: unknown };
-          if (typeof record.since === "number" && Array.isArray(record.ids)) {
-            parsed = {
-              since: record.since,
-              ids: record.ids.filter((id): id is string => typeof id === "string"),
-            };
-          }
-        }
-      }
-    } catch {
-      parsed = null;
-    }
-    state = parsed ?? { since: Math.floor(nowMs() / 1000), ids: [] };
-    if (parsed === null) save();
-    return state;
+export function createHeardStore(win: Window, nowMs: () => number = Date.now, scope?: string) {
+  const key = scope === undefined ? KEY : `${KEY}:${scope}`;
+  const heard = new Set<string>();
+  let since: number | undefined;
+
+  function merge(saved: Persisted): void {
+    since = Math.min(since ?? saved.since, saved.since);
+    for (const id of saved.ids) heard.add(id);
   }
 
   function save(): void {
-    if (state === null) return;
     try {
-      win.localStorage.setItem(KEY, JSON.stringify(state));
+      win.localStorage.setItem(key, JSON.stringify({ since, ids: Array.from(heard).slice(-HEARD_MAX_IDS) }));
     } catch {
-      // Private mode / blocked storage: the in-memory copy still serves this page visit.
+      // Blocked storage still leaves this page and the account sync working.
     }
   }
 
+  function load(): number {
+    if (since !== undefined) return since;
+    since = Math.floor(nowMs() / 1000);
+    try {
+      const stored = parse(win.localStorage.getItem(key));
+      if (stored) {
+        merge(stored);
+      } else {
+        // Only the first account to upgrade inherits this browser's old unscoped cache.
+        const legacy = scope === undefined ? null : parse(win.localStorage.getItem(KEY));
+        if (legacy) merge(legacy);
+        save();
+        if (legacy && win.localStorage.getItem(key) !== null) win.localStorage.removeItem(KEY);
+      }
+    } catch {
+      // Storage unavailable.
+    }
+    return since;
+  }
+
+  function markMany(ids: readonly string[]): void {
+    load();
+    if (ids.every((id) => heard.has(id))) return;
+    // A second tab may have saved before we received its storage event.
+    try {
+      const latest = parse(win.localStorage.getItem(key));
+      if (latest) merge(latest);
+    } catch {
+      // Storage unavailable.
+    }
+    for (const id of ids) heard.add(id);
+    save();
+  }
+
   return {
-    since: () => load().since,
-    isHeard: (attachmentId) => load().ids.includes(attachmentId),
-    markHeard(attachmentId) {
-      const current = load();
-      if (current.ids.includes(attachmentId)) return;
-      current.ids.push(attachmentId);
-      if (current.ids.length > HEARD_MAX_IDS) current.ids.splice(0, current.ids.length - HEARD_MAX_IDS);
-      save();
+    since: load,
+    isHeard(id: string) { load(); return heard.has(id); },
+    markHeard(id: string) { markMany([id]); },
+    markMany,
+    listen(changed: () => void) {
+      const receive = (event: StorageEvent): void => {
+        if (event.key !== key) return;
+        const saved = parse(event.newValue);
+        if (saved) {
+          merge(saved);
+          changed();
+        }
+      };
+      win.addEventListener?.("storage", receive);
+      return () => win.removeEventListener?.("storage", receive);
     },
   };
 }

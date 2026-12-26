@@ -180,6 +180,21 @@ describe("openServerStream", () => {
     vi.useRealTimers();
   });
 
+  it("resumes private voice reads independently of the message cursor", async () => {
+    const events: ServerStreamEvent[] = [];
+    const fetchImpl = vi.fn(async (_url: string | URL | Request) => okResponse(sseBody(
+      'event: voice_heard\ndata: {"cursor":47,"ids":["one","two"]}',
+      'event: voice_heard\ndata: {"cursor":99,"ids":[false]}',
+    )));
+    const handle = openServerStream(SESSION, 21, (event) => events.push(event), { fetchImpl, voiceAfter: 0 });
+    await flush();
+    expect(handle.getCursor()).toBe(21);
+    expect(events).toEqual([{ type: "voice_heard", cursor: 47, ids: ["one", "two"] }]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetchImpl.mock.calls[1]?.[0]).toBe("/api/admin/server/stream?after=21&voiceAfter=47");
+    handle.close();
+  });
+
   it("requests the given cursor with the token header", async () => {
     const fetchImpl = vi.fn(async (_input: URL | RequestInfo, _init?: RequestInit) => okResponse(sseBody()));
     openServerStream(SESSION, 41, () => {}, { fetchImpl });

@@ -129,7 +129,7 @@ import { CookoutStartError, createCookoutStartSheet, type CookoutStartSheet, typ
 import type { ServerIdentity } from "./identity";
 import { renderServerMarkdownInto } from "./markdown";
 import { mountMessageActions, type MessageActionsController } from "./messageActions";
-import { createHeardStore } from "./heardStore";
+import { createVoiceInbox } from "./voiceInbox";
 import { FRY_GIF_URL, GifFetchError, fetchGifFile, findGifLinks, removeGifLinks } from "./gifLink";
 import { disposeAttachmentMedia, renderAttachments, type RetryResult } from "./mediaRender";
 import { reactionLabel, reactionOrder } from "./reactions";
@@ -219,6 +219,7 @@ export interface ServerThreadView {
    * newest cursor. Throws `ServerLockedError` on a 401, letting the caller
    * lock; other failures are shown in-thread with a retry affordance. */
   attach(session: ServerSession): Promise<number | null>;
+  readonly voiceCursor: number | null;
   /** Detaches from the DOM's interactive bits for a lock: closes the
    * lightbox and settings-sheet host, but keeps every message, the draft
    * text, and the scroll/echo state in memory for the next `attach`. */
@@ -2253,17 +2254,16 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   }
 
   // -- Unheard voice notes ---------------------------------------------------------------
-  // A voice note someone ELSE sent is "unheard" until this device plays it past 90%, asks for its
-  // transcript, or dismisses it. When one has scrolled off the top, a tab at the bottom of the
-  // thread counts them and opens a full-screen list of exactly the same bubbles (same player,
-  // transcript, skip controls). All of it is per-device (`heardStore.ts`); the server is not told.
-  const heard = createHeardStore(win);
+  function receivedNote(message: Message): boolean {
+    return message.sender !== "" && !identity.isMine(message.sender) && !message.viewOnce;
+  }
+  const voiceInbox = createVoiceInbox(win, updateUnheard, () => hooks.lockNow("unauthorized"), receivedNote);
 
   function messageIsUnheard(message: Message): boolean {
-    if (message.sender === "" || identity.isMine(message.sender) || message.viewOnce) return false;
-    if (message.createdAt < heard.since()) return false;
+    if (!receivedNote(message)) return false;
+    if (message.createdAt < voiceInbox.since()) return false;
     return message.attachments.some(
-      (attachment) => attachment.kind === "voice" && attachment.status === "ready" && !heard.isHeard(attachment.id),
+      (attachment) => attachment.kind === "voice" && attachment.status === "ready" && !voiceInbox.isHeard(attachment.id),
     );
   }
 
@@ -2274,8 +2274,17 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   }
 
   function markHeard(attachmentId: string): void {
-    heard.markHeard(attachmentId);
-    updateUnheard();
+    for (const message of confirmedBySeq.values()) {
+      if (!message.attachments.some((a) => a.kind === "voice" && a.id === attachmentId)) continue;
+      if (receivedNote(message)) voiceInbox.mark([attachmentId]);
+      return;
+    }
+  }
+
+  function dismissNotes(messages: readonly Message[]): void {
+    voiceInbox.mark(messages.flatMap((message) => message.attachments
+      .filter((a) => a.kind === "voice" && a.status === "ready")
+      .map((a) => a.id)));
   }
 
   const unheardTab = documentRef.createElement("button");
@@ -2330,7 +2339,13 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   unheardClose.type = "button";
   unheardClose.className = "wx-srv-unheard-close";
   unheardClose.textContent = "Back to chat";
-  unheardBar.append(unheardTitle, unheardClose);
+  const dismissAll = documentRef.createElement("button");
+  dismissAll.type = "button";
+  dismissAll.className = "wx-srv-unheard-dismiss-all";
+  dismissAll.textContent = "Dismiss all";
+  dismissAll.setAttribute("data-srv-gesture-exempt", "");
+  dismissAll.addEventListener("click", () => dismissNotes(unheardMessages()));
+  unheardBar.append(unheardTitle, dismissAll, unheardClose);
   const unheardList = documentRef.createElement("div");
   unheardList.className = "wx-srv-unheard-list";
   const unheardEmpty = documentRef.createElement("p");
@@ -2442,13 +2457,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     dismiss.className = "wx-srv-unheard-dismiss";
     dismiss.textContent = "Dismiss";
     dismiss.title = "Dismiss — stop counting this voice note as unread";
-    dismiss.addEventListener("click", () => {
-      for (const attachment of message.attachments) {
-        if (attachment.kind === "voice") heard.markHeard(attachment.id);
-      }
-      removeUnheardItem(message.seq);
-      updateUnheard();
-    });
+    dismiss.addEventListener("click", () => dismissNotes([message]));
     const goto = documentRef.createElement("button");
     goto.type = "button";
     goto.className = "wx-srv-unheard-goto";
@@ -2511,8 +2520,48 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     }
   }
 
+  // An existing transcript may already be expanded. Give the reader a moment
+  // after scrolling stops. Receiving a transcript in the background, or having
+  // the text covered by another view, is not a read.
+  let readTimer: number | null = null;
+  function stopReading(): void {
+    if (readTimer !== null) win.clearTimeout(readTimer);
+    readTimer = null;
+  }
+
+  function watchTranscripts(unheard: readonly Message[]): void {
+    stopReading();
+    if (currentSession === null || unheardOpen || documentRef.hidden || !documentRef.elementFromPoint) return;
+    const candidates = unheard.filter((message) => message.attachments.some(
+      (a) => a.transcript?.status === "done" && a.transcript.text && !voiceInbox.isHeard(a.id),
+    ));
+    if (!candidates.length) return;
+    readTimer = win.setTimeout(() => {
+      readTimer = null;
+      if (currentSession === null || documentRef.hidden || unheardOpen) return;
+      const viewport = thread.getBoundingClientRect();
+      const ids: string[] = [];
+      for (const message of candidates) {
+        const bubble = renderedMessages.get(message.seq)?.element;
+        if (!bubble || !receivedNote(message)) continue;
+        for (const text of bubble.querySelectorAll<HTMLElement>(".wx-srv-transcript-text")) {
+          const id = text.closest<HTMLElement>(".wx-srv-transcript")?.dataset["attachmentId"];
+          if (!id || !message.attachments.some((a) => a.id === id && a.transcript?.status === "done")) continue;
+          const box = text.getBoundingClientRect();
+          const top = Math.max(box.top, viewport.top);
+          const bottom = Math.min(box.bottom, viewport.bottom);
+          if (bottom - top < Math.min(16, box.height) || !box.height) continue;
+          const hit = documentRef.elementFromPoint(box.left + box.width / 2, (top + bottom) / 2);
+          if (hit && text.contains(hit)) ids.push(id);
+        }
+      }
+      voiceInbox.mark(ids);
+    }, 1000);
+  }
+
   function updateUnheard(): void {
     const unheard = unheardMessages();
+    dismissAll.hidden = unheard.length === 0;
     const topY = thread.getBoundingClientRect().top;
     const scrolledOff = unheard.some((message) => {
       const element = renderedMessages.get(message.seq)?.element;
@@ -2524,6 +2573,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     }
     syncUnheardView(unheard);
     syncUnheardNav(unheard);
+    watchTranscripts(unheard);
   }
 
   /** The unheard notes before and after `seq`, oldest first (`seq` itself may be heard by now). */
@@ -2644,6 +2694,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     },
     isHidden: (attachmentId) => hiddenTranscripts.has(attachmentId),
     setHidden(attachmentId, hidden): void {
+      // Either toggle is an explicit interaction with an existing transcript.
+      markHeard(attachmentId);
       if (hidden) hiddenTranscripts.add(attachmentId);
       else hiddenTranscripts.delete(attachmentId);
     },
@@ -4071,6 +4123,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         session,
         before === undefined ? { limit: HISTORY_PAGE_SIZE } : { before, limit: HISTORY_PAGE_SIZE },
       );
+      if (session === currentSession) voiceInbox.include(page);
       messages.push(...page.messages);
       if (!page.hasMore || page.messages.length === 0) return messages;
       const nextBefore = Math.min(...page.messages.map((message) => message.seq));
@@ -4204,6 +4257,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
           || refreshRevision !== contentRevision
         ) return;
         if (reconcileWithoutClearing) clearAfterWipe();
+        voiceInbox.include(page);
         for (const message of page.messages) addConfirmed(message);
         hasMoreHistory = page.hasMore;
         renderThreadList(false);
@@ -4250,6 +4304,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       const wasStuck = threadScroll.stuck && detachedView === null;
       const prevScrollHeight = thread.scrollHeight;
       const prevScrollTop = thread.scrollTop;
+      voiceInbox.include(page);
       for (const message of page.messages) addConfirmed(message);
       hasMoreHistory = page.hasMore;
       renderThreadList(false);
@@ -4392,6 +4447,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     try {
       const page = await getHistory(session, { after: view.high, limit: HISTORY_PAGE_SIZE });
       if (requestGeneration !== contentGeneration || detachedView !== view) return;
+      voiceInbox.include(page);
       for (const message of page.messages) addConfirmed(message);
       const newest = page.messages[page.messages.length - 1]?.seq ?? view.high;
       if (page.hasNewer !== true || newest >= view.mainFloor) detachedView = null;
@@ -4436,6 +4492,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       if (deletedSeqs.has(seq) || !page.messages.some((message) => message.seq === seq)) return "gone";
       const mainFloor = detachedView?.mainFloor ?? oldestLoadedSeq() ?? Number.POSITIVE_INFINITY;
       leaveDetachedView();
+      voiceInbox.include(page);
       for (const message of page.messages) addConfirmed(message);
       const newest = page.messages[page.messages.length - 1]?.seq ?? seq;
       detachedView = page.hasNewer === true && newest < mainFloor ? { high: newest, mainFloor } : null;
@@ -4923,6 +4980,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
 
   async function refreshHistory(session: ServerSession, epoch: number): Promise<number | null> {
     // Renewal replaces request ownership without hiding an already available control.
+    voiceInbox.beginRefresh();
     stopTranscriptionProbe(false);
     const availabilityOwner = transcriptionOwner;
     currentSession = session;
@@ -4961,8 +5019,9 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         if (epoch !== refreshEpoch || session !== currentSession || requestGeneration !== contentGeneration) return null;
         if (cursor === null) {
           cursor = page.cursor;
+          voiceInbox.attach(session, page);
           if (currentSession === session) mutual.receive(page.pendingMutual ?? null);
-        }
+        } else voiceInbox.include(page);
         for (const message of page.messages) {
           if (oldestSeqAtAttach === null || message.seq >= oldestSeqAtAttach) {
             refreshedMessages.set(message.seq, message);
@@ -5066,7 +5125,9 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     setCallBusy(busy: boolean): void { callBusy = busy; updateRecorderUi(); },
     setCallLive(live: boolean): void { element.classList.toggle("wx-srv-call-live", live); },
     attach,
+    get voiceCursor() { return voiceInbox.cursor; },
     detach(): void {
+      voiceInbox.detach();
       detachEpoch += 1;
       revealToken += 1;
       element.classList.remove("wx-srv-call-live");
@@ -5090,6 +5151,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       cookoutModel.reset();
       resetGames();
       closeUnheardView();
+      stopReading();
       closeUnheardNav();
       closeMoreMenu();
       gallery.close();
@@ -5149,6 +5211,10 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     },
     handleStreamEvent(event: ServerStreamEvent): void {
       switch (event.type) {
+        case "voice_heard":
+          voiceInbox.receive(event.ids);
+          updateUnheard();
+          return;
         case "message":
         case "message_updated": {
           // An update to a message already on screen (a transcript, media finishing) is not an
@@ -5247,6 +5313,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     wipe,
     refreshNameChip,
     teardown(): void {
+      voiceInbox.detach();
       stopTranscriptionProbe();
       drawingLayer.teardown();
       canvasPane.teardown();
@@ -5279,6 +5346,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       clearMicBanner();
       unsentCards.clear();
       closeUnheardView();
+      stopReading();
       closeUnheardNav();
       closeMoreMenu();
       gallery.close();
