@@ -18,7 +18,7 @@ from uuid import UUID
 import pytest
 from pydantic import ValidationError
 
-from wixy_server.livechat import live_voice, uploads
+from wixy_server.livechat import janitor, live_voice, uploads
 from wixy_server.livechat.call_protocol import HEADER
 from wixy_server.livechat.live_voice import PeakTracker, StallClock, frame_peak
 from wixy_server.livechat.live_voice_protocol import COMMAND, KIND_LIVE_VOICE, pack_frame
@@ -1061,18 +1061,46 @@ class TestClientContract:
         assert env.live_state(note.upload_id, "paused").status_code == 409
         assert env.put(note.upload_id, 3, note_slices[3]).status_code in (404, 409)
 
+    @pytest.mark.parametrize("busy_upload", [False, True])
     def test_deleting_the_message_alone_removes_the_upload_and_the_decoder(
-        self, env: LiveEnv, note_slices: list[bytes]
+        self,
+        env: LiveEnv,
+        note_slices: list[bytes],
+        monkeypatch: pytest.MonkeyPatch,
+        busy_upload: bool,
     ) -> None:
         note = env.start_note()
         put_all(env, note.upload_id, note_slices, upto=4)
         wait_for(lambda: decoded_frames(env, note.upload_id) >= 100)
         live = env.hub.notes[note.upload_id]
-        deleted = env.client.delete(f"/api/admin/server/messages/{note.seq}", headers=env.headers)
-        assert deleted.status_code == 204  # no separate DELETE /uploads/{id}
+        upload_dir = env.paths.server_upload_dir(note.upload_id)
+        remove = janitor._remove_entry
+
+        def while_reading(path: Path) -> None:
+            if path == upload_dir:
+                raise PermissionError("decoder still reading a chunk")
+            remove(path)
+
+        with monkeypatch.context() as patch:
+            if busy_upload:
+                patch.setattr(janitor, "_remove_entry", while_reading)
+            deleted = env.client.delete(
+                f"/api/admin/server/messages/{note.seq}", headers=env.headers
+            )
+            # On Windows even the ordinary case can race the last chunk read.
+            # A committed delete reports 202 until the scrubber can take the files.
+            if busy_upload:
+                assert deleted.status_code == 202 and upload_dir.exists()
+            if deleted.status_code == 202:
+                assert deleted.json() == {"erasurePending": True}
+            else:
+                assert deleted.status_code == 204 and not upload_dir.exists()
+        # No separate DELETE /uploads/{id}. Check both logical and physical erasure.
+        assert env.store.get_messages([note.seq]) == []
+        assert env.store.get_attachment(note.upload_id) is None
         assert env.store.get_upload(note.upload_id) is None
-        wait_for(live.decoder_done.is_set)
-        wait_for(lambda: not env.paths.server_upload_dir(note.upload_id).exists())
+        wait_for(lambda: live.decoder_done.is_set() and not live.decoder_running)
+        wait_for(lambda: not upload_dir.exists() and not env.store.storage_cleanup_pending())
 
     def test_the_server_pings_the_listener_socket_periodically(self, env: LiveEnv) -> None:
         with env.socket() as sock:
