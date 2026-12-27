@@ -87,6 +87,17 @@ export interface MediaRenderContext {
 }
 
 const releasePlaybackByElement = new WeakMap<HTMLMediaElement, () => void>();
+const refreshVoiceUrl = new WeakMap<HTMLMediaElement, (url: string | undefined) => void>();
+
+/** Keep the current request alive until playback stops, then use the renewed
+ * signature for the next play. A pause should still resume at the same spot. */
+export function patchVoiceUrls(root: ParentNode, attachments: readonly Attachment[]): void {
+  const players = root.querySelectorAll<HTMLAudioElement>(".wx-srv-voice audio");
+  attachments.forEach((attachment, index) => {
+    const player = players[index];
+    if (player && attachment.urls.play) refreshVoiceUrl.get(player)?.(attachment.urls.play);
+  });
+}
 
 export function renderAttachments(
   attachments: readonly Attachment[],
@@ -123,6 +134,7 @@ export function disposeAttachmentMedia(root: ParentNode): void {
   // Live voice bubbles hold a socket registration and maybe a stream, not an element.
   disposeLiveVoice(root);
   for (const media of root.querySelectorAll<HTMLMediaElement>("audio, video")) {
+    refreshVoiceUrl.get(media)?.(undefined);
     try {
       media.pause();
     } catch {
@@ -285,6 +297,18 @@ function renderVoice(
     release = null;
   };
   releasePlaybackByElement.set(audio, releaseMedia);
+  let nextUrl: string | undefined;
+  const swapUrl = (): void => {
+    if (!nextUrl || !audio.paused) return;
+    const position = audio.ended ? 0 : audio.currentTime;
+    audio.src = nextUrl;
+    nextUrl = undefined;
+    if (position > 0) audio.currentTime = position;
+  };
+  refreshVoiceUrl.set(audio, (url) => {
+    nextUrl = audio.getAttribute("src") === url ? undefined : url;
+    swapUrl();
+  });
   audio.addEventListener("play", () => {
     releaseMedia();
     release = context.hooks.suspend("mediaPlaying");
@@ -308,6 +332,8 @@ function renderVoice(
     context.onVoiceListened(attachment.id);
   };
   audio.addEventListener("ended", () => reportListened(true));
+  audio.addEventListener("pause", swapUrl);
+  audio.addEventListener("ended", swapUrl);
   audio.addEventListener("timeupdate", () => {
     // Only natural playback counts: dragging the tab to the end of a note is not listening to it.
     if (!audio.paused) reportListened(false);

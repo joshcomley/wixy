@@ -24,10 +24,28 @@ export interface ServerIdentity {
 }
 
 export function createServerIdentity(win: Window = window): ServerIdentity {
-  const storage = win.localStorage;
+  const memory = new Map<string, string>();
+
+  function read(key: string): string | null {
+    if (memory.has(key)) return memory.get(key) ?? null;
+    try {
+      return win.localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function write(key: string, value: string): void {
+    try {
+      win.localStorage.setItem(key, value);
+      memory.delete(key);
+    } catch {
+      memory.set(key, value);
+    }
+  }
 
   function getName(): string | null {
-    const raw = storage.getItem(NAME_KEY);
+    const raw = read(NAME_KEY);
     return raw !== null && raw.trim() !== "" ? raw : null;
   }
 
@@ -36,13 +54,13 @@ export function createServerIdentity(win: Window = window): ServerIdentity {
     setName(name: string): void {
       const trimmed = name.trim().slice(0, MAX_NAME_LENGTH);
       if (trimmed === "") return;
-      storage.setItem(NAME_KEY, trimmed);
+      write(NAME_KEY, trimmed);
     },
     getDeviceId(): string {
-      const existing = storage.getItem(DEVICE_KEY);
+      const existing = read(DEVICE_KEY);
       if (existing !== null) return existing;
       const minted = win.crypto.randomUUID();
-      storage.setItem(DEVICE_KEY, minted);
+      write(DEVICE_KEY, minted);
       return minted;
     },
     isMine(sender: string): boolean {

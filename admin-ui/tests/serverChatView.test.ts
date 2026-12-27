@@ -118,6 +118,21 @@ describe("createServerChatView stream lifecycle", () => {
     },
   );
 
+  it("resubscribes with the private cursor after a history retry", async () => {
+    const harness = createHarness(async () => null);
+    harness.view.attach(SESSION_ONE);
+    await flush();
+    const deps = mountServerThread.mock.calls[0]![0];
+    expect(openServerStream).toHaveBeenCalledOnce();
+    Object.defineProperty(harness.thread, "voiceCursor", { value: 42 });
+    vi.mocked(harness.thread.attach).mockResolvedValueOnce(9);
+    deps.onHistoryRetry();
+    await flush();
+    expect(harness.streams[0]?.handle.close).toHaveBeenCalledOnce();
+    expect(openServerStream).toHaveBeenLastCalledWith(SESSION_ONE, 9, expect.any(Function), expect.objectContaining({ voiceAfter: 42 }));
+    harness.view.dispose();
+  });
+
   it("ignores a late locked event from a stream belonging to the previous unlock", async () => {
     const harness = createHarness(async () => 0);
     harness.view.attach(SESSION_ONE);
