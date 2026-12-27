@@ -132,7 +132,7 @@ import { renderServerMarkdownInto } from "./markdown";
 import { mountMessageActions, type MessageActionsController } from "./messageActions";
 import { createVoiceInbox } from "./voiceInbox";
 import { FRY_GIF_URL, GifFetchError, fetchGifFile, findGifLinks, removeGifLinks } from "./gifLink";
-import { disposeAttachmentMedia, patchVoiceUrls, renderAttachments, type RetryResult } from "./mediaRender";
+import { disposeAttachmentMedia, patchMediaUrls, renderAttachments, type RetryResult } from "./mediaRender";
 import { reactionLabel, reactionOrder } from "./reactions";
 import {
   createVoiceRecorder,
@@ -2492,8 +2492,10 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   }
 
   function patchVoiceInPlace(root: HTMLElement, previous: Message, next: Message, reading = false): boolean {
-    if (!reading && !Array.from(root.querySelectorAll("audio")).some((audio) => !audio.paused)) return false;
-    if (!next.attachments.every((a) => a.kind === "voice" && a.status === "ready" && a.urls.play)) return false;
+    const players = root.querySelectorAll<HTMLMediaElement>("audio, video");
+    if (!reading && !Array.from(players).some((player) => !player.paused)) return false;
+    if (!next.attachments.some((a) => a.kind === "voice")) return false;
+    if (!next.attachments.every((a) => a.status === "ready" && (a.kind === "photo" ? a.urls.full : a.urls.play))) return false;
     // The same update may also contain new reactions, a refreshed quote or
     // a transcript. The caller patches reactions and the quote in both views.
     const stableFields = (message: Message) => ({
@@ -2501,7 +2503,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       attachments: message.attachments.map((a) => ({ ...a, urls: {} })),
     });
     if (!differOnlyInLiveOrTranscript(stableFields(previous), stableFields(next))) return false;
-    patchVoiceUrls(root, next.attachments);
+    patchMediaUrls(root, next.attachments);
     patchTranscriptBlocks(root, next.attachments);
     return true;
   }
@@ -2522,7 +2524,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       if (!messageIsUnheard(current)) {
         // Listened to (or transcribed): leave the list live, but never cut a note off while it is
         // still playing — wait for it to stop, then re-run this sync.
-        const playing = Array.from(item.element.querySelectorAll("audio")).some((audio) => !audio.paused);
+        const players = item.element.querySelectorAll<HTMLMediaElement>("audio, video");
+        const playing = Array.from(players).some((player) => !player.paused);
         if (item.reading) {
           const viewport = unheardList.getBoundingClientRect();
           item.reading = Array.from(item.element.querySelectorAll(".wx-srv-transcript-text")).some((text) => {
@@ -2536,9 +2539,11 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         } else if (playing && !item.element.hasAttribute("data-leaving")) {
           item.element.setAttribute("data-leaving", "");
           const leave = (): void => updateUnheard();
-          for (const audio of Array.from(item.element.querySelectorAll("audio"))) {
-            audio.addEventListener("ended", leave, { once: true });
-            audio.addEventListener("pause", leave, { once: true });
+          // A message can contain several players. One can resume while a
+          // second is still keeping this item in the list.
+          for (const player of players) {
+            player.addEventListener("ended", leave);
+            player.addEventListener("pause", leave);
           }
         }
       }
@@ -2749,6 +2754,15 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   thread.addEventListener("scroll", restartReading, { passive: true });
   unheardList.addEventListener("scroll", restartReading, { passive: true });
   documentRef.addEventListener("visibilitychange", restartReading);
+  // The keyboard or a growing composer can change the visible area without
+  // moving scrollTop. Offscreen paragraphs have no outstanding read timer.
+  const Resize = (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+  const readViewport = Resize && new Resize((entries) => {
+    const active = unheardOpen ? unheardList : thread;
+    if (currentSession !== null && entries.some((entry) => entry.target === active)) updateUnheard();
+  });
+  readViewport?.observe(thread);
+  readViewport?.observe(unheardList);
   thread.addEventListener("scroll", syncDayStrip, { passive: true });
   thread.addEventListener("scroll", syncDetachedChrome, { passive: true });
   // After the shared scroller's own handler has scrolled to the end of what is on screen.
@@ -5430,6 +5444,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     wipe,
     refreshNameChip,
     teardown(): void {
+      readViewport?.disconnect();
       documentRef.removeEventListener("visibilitychange", restartReading);
       voiceInbox.detach();
       stopTranscriptionProbe();

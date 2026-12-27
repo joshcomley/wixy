@@ -340,6 +340,49 @@ describe("unheard voice notes", () => {
     }
   });
 
+  it("counts a transcript newly visible after the phone keyboard closes without scrolling", async () => {
+    vi.useFakeTimers();
+    const original = document.elementFromPoint;
+    try {
+      stubLayout(new Set());
+      const note = voiceMessage(1, "Cupcake", "a1");
+      const words: Message = { ...note, attachments: [{ ...note.attachments[0]!, transcript: { status: "done", text: "Words" } }] };
+      getHistory.mockResolvedValue({ messages: [words], hasMore: false, cursor: 0, voiceHeard: { scope: "a", cursor: 0, ids: [] } });
+      const win = memoryWindow();
+      const resized: ResizeObserverCallback[] = [];
+      Object.defineProperty(win, "ResizeObserver", { value: class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          if (target.classList.contains("wx-srv-thread")) resized.push(this.callback);
+        }
+        disconnect() {}
+      } });
+      const view = mountServerThread({ identity: identity(), hooks: hooks(), win, onSettings: vi.fn() });
+      document.body.appendChild(view.element);
+      const thread = view.element.querySelector<HTMLElement>(".wx-srv-thread")!;
+      let bottom = 190;
+      Object.defineProperty(thread, "getBoundingClientRect", { value: () => new DOMRect(0, 100, 300, bottom - 100) });
+      document.elementFromPoint = () => view.element.querySelector(".wx-srv-transcript-text");
+      await view.attach(SESSION);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(markVoiceHeard).not.toHaveBeenCalled();
+      bottom = 600;
+      const resizedThread: ResizeObserverEntry = {
+        target: thread, contentRect: thread.getBoundingClientRect(),
+        borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [],
+      };
+      for (const callback of resized) callback([resizedThread], {} as ResizeObserver);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(markVoiceHeard).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+      view.teardown();
+    } finally {
+      document.elementFromPoint = original;
+      vi.useRealTimers();
+    }
+  });
+
   it("starts reading on return from a canvas even if the chat never scrolls", async () => {
     vi.useFakeTimers();
     const original = document.elementFromPoint;
@@ -552,6 +595,92 @@ describe("unheard voice notes", () => {
     expect(audio.isConnected).toBe(true);
     view.teardown();
   });
+
+  it("keeps a playing video in a mixed message through Dismiss all until it pauses", async () => {
+    stubLayout(new Set(["1"]));
+    const note = voiceMessage(1, "Cupcake", "a1");
+    const mixed: Message = { ...note, attachments: [
+      note.attachments[0]!,
+      { ...note.attachments[0]!, id: "v1", kind: "video", urls: { play: "/video" } },
+    ] };
+    const { view } = await mount([mixed], new Map(), { scope: "a", cursor: 0, ids: [] });
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+    const video = view.element.querySelector<HTMLVideoElement>(".wx-srv-unheard-item video")!;
+    let paused = false;
+    Object.defineProperty(video, "paused", { get: () => paused });
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-dismiss-all")!.click();
+    expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+    expect(video.isConnected).toBe(true);
+    paused = true;
+    video.dispatchEvent(new Event("pause"));
+    expect(video.isConnected).toBe(false);
+    view.teardown();
+  });
+
+  it("waits for the final pause after a dismissed player resumes alongside another player", async () => {
+    stubLayout(new Set(["1"]));
+    const note = voiceMessage(1, "Cupcake", "a1");
+    const mixed: Message = { ...note, attachments: [
+      note.attachments[0]!,
+      { ...note.attachments[0]!, id: "v1", kind: "video", urls: { play: "/video" } },
+    ] };
+    const { view } = await mount([mixed], new Map(), { scope: "a", cursor: 0, ids: [] });
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+    const item = view.element.querySelector(".wx-srv-unheard-item")!;
+    const video = item.querySelector("video")!;
+    const audio = item.querySelector("audio")!;
+    let audioPaused = false;
+    let videoPaused = false;
+    Object.defineProperty(audio, "paused", { get: () => audioPaused });
+    Object.defineProperty(video, "paused", { get: () => videoPaused });
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-dismiss-all")!.click();
+    audioPaused = true;
+    audio.dispatchEvent(new Event("pause"));
+    expect(item.isConnected).toBe(true);
+    audioPaused = false;
+    audio.dispatchEvent(new Event("play"));
+    videoPaused = true;
+    video.dispatchEvent(new Event("ended"));
+    expect(item.isConnected).toBe(true);
+    audioPaused = true;
+    audio.dispatchEvent(new Event("pause"));
+    expect(item.isConnected).toBe(false);
+    expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+    view.teardown();
+  });
+
+  it("preserves a playing voice note in a mixed message across a signature renewal", async () => {
+    stubLayout(new Set(["1"]));
+    const note = voiceMessage(1, "Cupcake", "a1");
+    const mixed: Message = { ...note, attachments: [
+      { ...note.attachments[0]!, id: "p1", kind: "photo", urls: { full: "/photo" } },
+      { ...note.attachments[0]!, id: "v1", kind: "video", urls: { play: "/video" } },
+      note.attachments[0]!,
+    ] };
+    const voiceHeard = { scope: "a", cursor: 0, ids: [] };
+    const { view } = await mount([mixed], new Map(), voiceHeard);
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+    const item = view.element.querySelector<HTMLElement>(".wx-srv-unheard-item")!;
+    const audio = item.querySelector("audio")!;
+    let paused = false;
+    Object.defineProperty(audio, "paused", { get: () => paused });
+    const renewed: Message = { ...mixed, attachments: [
+      { ...mixed.attachments[0]!, urls: { full: "/new-photo" } },
+      { ...mixed.attachments[1]!, urls: { play: "/new-video" } },
+      { ...mixed.attachments[2]!, urls: { play: "/new-voice" } },
+    ] };
+    getHistory.mockResolvedValueOnce({ messages: [renewed], hasMore: false, cursor: 0, voiceHeard });
+    await view.attach({ ...SESSION, token: "renewed" });
+    expect(audio.isConnected).toBe(true);
+    expect(audio.getAttribute("src")).toBe("/v");
+    expect(item.querySelector("img")?.getAttribute("src")).toBe("/new-photo");
+    expect(item.querySelector("video")?.getAttribute("src")).toBe("/new-video");
+    paused = true;
+    audio.dispatchEvent(new Event("pause"));
+    expect(audio.getAttribute("src")).toBe("/new-voice");
+    view.teardown();
+  });
+
   it("keeps a playing note in the list when another participant reacts", async () => {
     stubLayout(new Set(["1"]));
     const note = voiceMessage(1, "Cupcake", "a1");

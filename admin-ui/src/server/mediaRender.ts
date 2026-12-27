@@ -87,16 +87,45 @@ export interface MediaRenderContext {
 }
 
 const releasePlaybackByElement = new WeakMap<HTMLMediaElement, () => void>();
-const refreshVoiceUrl = new WeakMap<HTMLMediaElement, (url: string | undefined) => void>();
+const refreshPlayerUrl = new WeakMap<HTMLMediaElement, (url: string | undefined) => void>();
+const refreshPhoto = new WeakMap<HTMLButtonElement, (attachment: Attachment) => void>();
+
+/** A ready message keeps its attachment order, including photos grouped into a grid. */
+export function patchMediaUrls(root: ParentNode, attachments: readonly Attachment[]): void {
+  const players = root.querySelectorAll<HTMLMediaElement>(".wx-srv-voice audio, .wx-srv-video");
+  const photos = root.querySelectorAll<HTMLButtonElement>(".wx-srv-photo-thumb");
+  let playerIndex = 0;
+  let photoIndex = 0;
+  for (const attachment of attachments) {
+    if (attachment.kind === "photo") {
+      const photo = photos[photoIndex++];
+      if (photo) refreshPhoto.get(photo)?.(attachment);
+      continue;
+    }
+    const player = players[playerIndex++];
+    if (!player) continue;
+    if (player instanceof HTMLVideoElement && attachment.urls.poster) player.poster = attachment.urls.poster;
+    if (attachment.urls.play) refreshPlayerUrl.get(player)?.(attachment.urls.play);
+  }
+}
 
 /** Keep the current request alive until playback stops, then use the renewed
  * signature for the next play. A pause should still resume at the same spot. */
-export function patchVoiceUrls(root: ParentNode, attachments: readonly Attachment[]): void {
-  const players = root.querySelectorAll<HTMLAudioElement>(".wx-srv-voice audio");
-  attachments.forEach((attachment, index) => {
-    const player = players[index];
-    if (player && attachment.urls.play) refreshVoiceUrl.get(player)?.(attachment.urls.play);
+function wireUrlRefresh(player: HTMLMediaElement): void {
+  let nextUrl: string | undefined;
+  const swapUrl = (): void => {
+    if (!nextUrl || !player.paused) return;
+    const position = player.ended ? 0 : player.currentTime;
+    player.src = nextUrl;
+    nextUrl = undefined;
+    if (position > 0) player.currentTime = position;
+  };
+  refreshPlayerUrl.set(player, (url) => {
+    nextUrl = player.getAttribute("src") === url ? undefined : url;
+    swapUrl();
   });
+  player.addEventListener("pause", swapUrl);
+  player.addEventListener("ended", swapUrl);
 }
 
 export function renderAttachments(
@@ -134,7 +163,7 @@ export function disposeAttachmentMedia(root: ParentNode): void {
   // Live voice bubbles hold a socket registration and maybe a stream, not an element.
   disposeLiveVoice(root);
   for (const media of root.querySelectorAll<HTMLMediaElement>("audio, video")) {
-    refreshVoiceUrl.get(media)?.(undefined);
+    refreshPlayerUrl.get(media)?.(undefined);
     try {
       media.pause();
     } catch {
@@ -201,7 +230,15 @@ function renderPhotoButton(
   // An animated GIF's still `thumb` is only its first frame, so the bubble shows `full` (the
   // original GIF bytes) and it plays in the thread like any chat app's GIF.
   const animated = attachment.animated === true && attachment.urls.full !== undefined;
-  image.src = animated ? attachment.urls.full! : (attachment.urls.thumb ?? attachment.urls.full ?? "");
+  let full = attachment.urls.full;
+  const updatePhoto = ({ urls }: Attachment): void => {
+    full = urls.full;
+    const src = animated ? full : urls.thumb ?? full;
+    if (src !== undefined && image.getAttribute("src") !== src) image.src = src;
+    button.disabled = !full || !context.openLightbox;
+  };
+  refreshPhoto.set(button, updatePhoto);
+  updatePhoto(attachment);
   image.alt = animated ? "Attached GIF" : "Attached photo";
   image.loading = "lazy";
   if (attachment.width !== null) image.width = attachment.width;
@@ -216,11 +253,9 @@ function renderPhotoButton(
     badge.setAttribute("aria-hidden", "true");
     button.appendChild(badge);
   }
-  if (attachment.urls.full && context.openLightbox) {
-    button.addEventListener("click", () => context.openLightbox?.(attachment.urls.full!, image.alt));
-  } else {
-    button.disabled = true;
-  }
+  button.addEventListener("click", () => {
+    if (full) context.openLightbox?.(full, image.alt);
+  });
   return button;
 }
 
@@ -237,6 +272,7 @@ function renderVideo(
   if (attachment.urls.poster) video.poster = attachment.urls.poster;
   if (attachment.urls.play) video.src = attachment.urls.play;
   wireMediaSuspension(video, context.hooks);
+  wireUrlRefresh(video);
   return video;
 }
 
@@ -297,18 +333,6 @@ function renderVoice(
     release = null;
   };
   releasePlaybackByElement.set(audio, releaseMedia);
-  let nextUrl: string | undefined;
-  const swapUrl = (): void => {
-    if (!nextUrl || !audio.paused) return;
-    const position = audio.ended ? 0 : audio.currentTime;
-    audio.src = nextUrl;
-    nextUrl = undefined;
-    if (position > 0) audio.currentTime = position;
-  };
-  refreshVoiceUrl.set(audio, (url) => {
-    nextUrl = audio.getAttribute("src") === url ? undefined : url;
-    swapUrl();
-  });
   audio.addEventListener("play", () => {
     releaseMedia();
     release = context.hooks.suspend("mediaPlaying");
@@ -332,8 +356,7 @@ function renderVoice(
     context.onVoiceListened(attachment.id);
   };
   audio.addEventListener("ended", () => reportListened(true));
-  audio.addEventListener("pause", swapUrl);
-  audio.addEventListener("ended", swapUrl);
+  wireUrlRefresh(audio);
   audio.addEventListener("timeupdate", () => {
     // Only natural playback counts: dragging the tab to the end of a note is not listening to it.
     if (!audio.paused) reportListened(false);
