@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   disposeAttachmentMedia,
+  patchMediaUrls,
   renderAttachment,
   renderAttachments,
   type Attachment,
@@ -40,6 +41,32 @@ describe("server attachment rendering", () => {
     expect(photoButton?.hasAttribute("data-srv-gesture-boundary")).toBe(true);
     photoButton?.click();
     expect(ctx.openLightbox).toHaveBeenCalledWith("/full", "Attached photo");
+  });
+
+  it("updates grouped photo links without swapping the playing video or mixing up voice URLs", () => {
+    const ctx = context();
+    const attachments: Attachment[] = [
+      base,
+      { ...base, kind: "video", id: "movie", urls: { play: "/movie" } },
+      { ...base, id: "second", urls: { full: "/other" } },
+      { ...base, kind: "voice", id: "sound", urls: { play: "/sound" } },
+    ];
+    const root = renderAttachments(attachments, ctx);
+    const player = root.querySelector("video")!;
+    let paused = false;
+    Object.defineProperty(player, "paused", { get: () => paused });
+    patchMediaUrls(root, attachments.map((a) => ({
+      ...a, urls: a.kind === "photo" ? { full: "/" + a.id + "-new" } : { play: "/" + a.id + "-new" },
+    })));
+    const photos = root.querySelectorAll<HTMLButtonElement>(".wx-srv-photo-thumb");
+    photos[0]!.click();
+    photos[1]!.click();
+    expect(ctx.openLightbox.mock.calls).toEqual([["/a1-new", "Attached photo"], ["/second-new", "Attached photo"]]);
+    expect(root.querySelector("audio")?.getAttribute("src")).toBe("/sound-new");
+    expect(player.getAttribute("src")).toBe("/movie");
+    paused = true;
+    player.dispatchEvent(new Event("pause"));
+    expect(player.getAttribute("src")).toBe("/movie-new");
   });
 
   it("renders video with the required lazy playback attributes", () => {

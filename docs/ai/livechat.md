@@ -879,6 +879,8 @@ starts a fresh second. Covered paragraphs within the viewport are checked once a
 so closing a sheet starts a new read interval without requiring a scroll. Unrelated
 updates and scrolling behind the list leave the visible paragraph's interval intact.
 Returning from a game or canvas starts a fresh check even at the same scroll position.
+Resizing the visible thread or unread list also checks newly exposed text, including
+when the phone keyboard closes without scrolling.
 An incoming transcript update by itself does not count.
 
 `voiceInbox.ts` uses the verified Access account. The server derives an opaque scope
@@ -905,8 +907,10 @@ so it includes reads covered by the new cursor.
 When a loaded unread note scrolls off the top, `.wx-srv-unheard-tab` opens the list
 below the chat header. **Dismiss all** marks the current list in batches of up to 256
 attachment IDs. Each item still has Dismiss and Go to message. Neither action deletes
-notes. The count, list and navigation refresh together. An active player stays in the list
-until pause or end. The player takes a renewed URL when playback stops. A transcript
+notes. The count, list and navigation refresh together. A message with playing audio or
+video stays in the list until all its players pause or end. On renewal, a ready message
+with a voice note keeps its playing media in place, including when it also contains
+photos or videos. The players take their renewed URLs when playback stops. A transcript
 read in the list stops counting immediately and stays visible until it scrolls away
 or is dismissed. These retained copies still receive quote removals, reactions and
 refreshed media URLs. Lock and teardown close the list.
