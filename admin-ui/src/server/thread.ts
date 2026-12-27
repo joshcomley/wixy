@@ -23,6 +23,7 @@ import {
   ReactionRequestError,
   deleteMessage,
   getHistory,
+  type HistoryPage,
   getUsage,
   parseWyrRefKind,
   sendCanvasMessage,
@@ -1942,12 +1943,16 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       savedThreadScrollTop = thread.scrollTop;
       threadWrap.hidden = true;
       threadHiddenForGame = true;
+      if (!unheardOpen) stopReading();
     } else if (!inGame && threadHiddenForGame) {
       threadWrap.hidden = false;
       threadHiddenForGame = false;
       thread.scrollTop = savedThreadScrollTop;
       threadScroll.afterContentChange(false);
       drawingLayer.relayout();
+      // A hidden thread has no transcript geometry. Restoring the same scroll
+      // position may produce no scroll event to restart the visibility check.
+      if (!unheardOpen) updateUnheard();
     }
   }
   /** Puts the ONE ordinary composer into `host` (the pop-up or the quick reply), or home (`null`). */
@@ -4361,6 +4366,31 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     return oldest;
   }
 
+  // A page from before a renewal may omit a read already covered by the new
+  // stream cursor. Finish the snapshot first, then reissue any crossed page.
+  async function getPagedHistory(
+    options: Parameters<typeof getHistory>[1],
+    wanted: () => boolean,
+  ): Promise<HistoryPage | null> {
+    const visit = detachEpoch;
+    while (visit === detachEpoch && currentSession !== null && wanted()) {
+      if (historyRefresh !== null) {
+        await historyRefresh;
+        continue;
+      }
+      const epoch = refreshEpoch;
+      try {
+        const page = await getHistory(currentSession, options);
+        if (epoch === refreshEpoch) return visit === detachEpoch && wanted() ? page : null;
+      } catch (error) {
+        // The superseded token may have expired before the old page arrived.
+        // Only retry on an actual renewal, never loop on a current failure.
+        if (epoch === refreshEpoch) throw error;
+      }
+    }
+    return null;
+  }
+
   /** `"blocked"` — a DIFFERENT load (ordinary scroll paging, or a sibling `ensureMessageLoaded`
    * run) is already in flight — is distinct from `"exhausted"` (`hasMoreHistory` is false) so a
    * caller racing another load can tell them apart: worth retrying vs. genuinely nothing more to
@@ -4374,14 +4404,16 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     if (!hasMoreHistory) return "exhausted";
     const requestGeneration = contentGeneration;
     const requestView = detachedView;
-    const session = currentSession;
     const before = oldestLoadedSeq();
     historyLoading = true;
     try {
       // Nothing held but more to come: the newest messages were left out of a view and gone since.
-      const page = await getHistory(session, before === null ? { limit } : { before, limit });
       // A page for a view since left would land beside the newest messages, hiding the gap for good.
-      if (requestGeneration !== contentGeneration || detachedView !== requestView) return "error";
+      const page = await getPagedHistory(
+        before === null ? { limit } : { before, limit },
+        () => requestGeneration === contentGeneration && detachedView === requestView,
+      );
+      if (!page) return "error";
       const wasStuck = threadScroll.stuck && detachedView === null;
       const prevScrollHeight = thread.scrollHeight;
       const prevScrollTop = thread.scrollTop;
@@ -4562,12 +4594,10 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       await new Promise<void>((resolve) => win.setTimeout(resolve, SCROLL_TO_ORIGINAL_RETRY_MS));
       if (!wanted()) return "cancelled";
     }
-    const session = currentSession;
-    if (session === null) return "cancelled";
     historyLoading = true;
     try {
-      const page = await getHistory(session, { around: seq, limit: JUMP_PAGE_SIZE });
-      if (!wanted()) return "cancelled";
+      const page = await getPagedHistory({ around: seq, limit: JUMP_PAGE_SIZE }, wanted);
+      if (!page) return "cancelled";
       // Deleted while the request was out: before anything changes, or the page would land beside
       // the newest messages and hide the gap.
       if (deletedSeqs.has(seq) || !page.messages.some((message) => message.seq === seq)) return "gone";

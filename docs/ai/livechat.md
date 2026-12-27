@@ -878,6 +878,7 @@ includes words retained after a failed re-transcription. Returning to a backgrou
 starts a fresh second. Covered paragraphs within the viewport are checked once a second
 so closing a sheet starts a new read interval without requiring a scroll. Unrelated
 updates and scrolling behind the list leave the visible paragraph's interval intact.
+Returning from a game or canvas starts a fresh check even at the same scroll position.
 An incoming transcript update by itself does not count.
 
 `voiceInbox.ts` uses the verified Access account. The server derives an opaque scope
@@ -897,6 +898,9 @@ Each `voice_heard` row is unique by attachment and scope. A private sequence let
 reconnects and processes. There is no shared message update or sender receipt. The newest
 page takes its private cursor before reading messages so a racing read is replayed.
 Older pages supply their own subset of IDs without advancing the live cursor.
+Paging back or jumping to a message waits for a renewal snapshot. A page that
+crosses a renewal is fetched again, even if the previous token expired mid-request,
+so it includes reads covered by the new cursor.
 
 When a loaded unread note scrolls off the top, `.wx-srv-unheard-tab` opens the list
 below the chat header. **Dismiss all** marks the current list in batches of up to 256

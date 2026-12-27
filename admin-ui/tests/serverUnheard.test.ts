@@ -235,6 +235,47 @@ describe("unheard voice notes", () => {
     view.teardown();
   });
 
+  it.each(["stale snapshot", "expired token"])("refreshes an older page that crossed a renewal and missed another tab's read (%s)", async (outcome) => {
+    stubLayout(new Set(["1"]));
+    const older = voiceMessage(1, "Cupcake", "a1");
+    const latest = voiceMessage(2, "Josh", "mine");
+    const page = (cursor: number) => ({
+      messages: [latest], hasMore: true, cursor: 2, voiceHeard: { scope: "a", cursor, ids: [] },
+    });
+    const win = memoryWindow();
+    let intersect!: IntersectionObserverCallback;
+    Object.defineProperty(win, "IntersectionObserver", { value: class {
+      constructor(callback: IntersectionObserverCallback) { intersect = callback; }
+      observe() {}
+      disconnect() {}
+    } });
+    const view = mountServerThread({ identity: identity(), hooks: hooks(), win, onSettings: vi.fn() });
+    document.body.appendChild(view.element);
+    getHistory.mockResolvedValueOnce(page(0));
+    await view.attach(SESSION);
+    let release!: () => void;
+    getHistory.mockReturnValueOnce(new Promise((resolve, reject) => {
+      release = () => {
+        if (outcome === "expired token") reject(new ServerLockedError());
+        else resolve({
+          messages: [older], hasMore: false, cursor: 2, voiceHeard: { scope: "a", cursor: null, ids: [] },
+        });
+      };
+    }));
+    intersect([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    const renewed = { ...SESSION, token: "renewed" };
+    getHistory.mockResolvedValueOnce(page(1)).mockResolvedValueOnce({
+      messages: [older], hasMore: false, cursor: 2, voiceHeard: { scope: "a", cursor: null, ids: ["a1"] },
+    });
+    await view.attach(renewed);
+    release();
+    await flush();
+    expect(view.element.querySelector('[data-message-seq="1"]')).not.toBeNull();
+    expect(view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.hidden).toBe(true);
+    expect(getHistory).toHaveBeenLastCalledWith(renewed, { before: 2, limit: 50 });
+    view.teardown();
+  });
+
   it("recovers a remote read on a streamed note older than the first retry page", async () => {
     stubLayout(new Set(["1"]));
     const note = voiceMessage(1, "Cupcake", "a1");
@@ -292,6 +333,38 @@ describe("unheard voice notes", () => {
       view.element.querySelector(".wx-srv-thread")!.dispatchEvent(new Event("scroll"));
       await vi.advanceTimersByTimeAsync(400);
       expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+      view.teardown();
+    } finally {
+      document.elementFromPoint = original;
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts reading on return from a canvas even if the chat never scrolls", async () => {
+    vi.useFakeTimers();
+    const original = document.elementFromPoint;
+    try {
+      stubLayout(new Set());
+      const layout = vi.mocked(HTMLElement.prototype.getBoundingClientRect).getMockImplementation()!;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        return this.closest(".wx-srv-thread-wrap[hidden]") ? new DOMRect() : layout.call(this);
+      });
+      const canvas = { ...voiceMessage(1, "Josh", "canvas"), attachments: [], canvas: true };
+      const note = voiceMessage(2, "Cupcake", "a2");
+      const { view } = await mount([canvas, note], new Map(), { scope: "a", cursor: 0, ids: [] });
+      document.elementFromPoint = () => view.element.querySelector(".wx-srv-transcript-text");
+      view.element.querySelector<HTMLButtonElement>(".wx-srv-canvas-open")!.click();
+      expect(view.element.querySelector(".wx-srv-thread-wrap[hidden]")).not.toBeNull();
+      view.handleStreamEvent({ type: "message_updated", message: {
+        ...note, attachments: [{ ...note.attachments[0]!, transcript: { status: "done", text: "Words" } }],
+      } });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(markVoiceHeard).not.toHaveBeenCalled();
+      view.element.querySelector<HTMLButtonElement>(".wx-srv-tab-chat")!.click();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(markVoiceHeard).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a2"]);
       view.teardown();
     } finally {
       document.elementFromPoint = original;
