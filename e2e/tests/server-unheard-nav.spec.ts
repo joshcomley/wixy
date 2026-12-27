@@ -62,6 +62,53 @@ async function expectRealTarget(page: Page, locator: Locator, what: string): Pro
   expect(hit, `${what} is what a tap at its centre hits`).toBe(true);
 }
 
+test("reading a transcript in the unread list syncs with browser storage disabled", async ({ browser }) => {
+  const options = { viewport: { width: 360, height: 780 }, hasTouch: true };
+  const reader = await browser.newContext(options);
+  const observer = await browser.newContext(options);
+  try {
+    await reader.addInitScript(() => {
+      Object.defineProperty(window, "localStorage", {
+        get() { throw new DOMException("Storage denied", "SecurityError"); },
+      });
+    });
+    const [page, other] = await Promise.all([reader.newPage(), observer.newPage()]);
+    await Promise.all([unlockServer(page, "Josh"), unlockServer(other, "Josh")]);
+    const words = "Here are the words to read in the list.";
+    const config = await page.request.post("/test/server/transcribe-config", { data: { private: true, text: words } });
+    expect(config.ok()).toBe(true);
+    const seeded = await page.request.post("/test/server/seed-voice", { data: { sender: "Purdy", seconds: 2 } });
+    const { seq, attachmentId } = await seeded.json();
+    await seedText(page, "leave the note above both viewports", 30);
+    const tab = page.locator(".wx-srv-unheard-tab");
+    const remote = other.locator(".wx-srv-unheard-tab");
+    await expect(tab).toBeVisible();
+    await expect(remote).toBeVisible();
+    // Generate words without either reader asking for them through their own UI.
+    const { pin } = await (await page.request.post("/test/server/config")).json();
+    const unlock = await page.request.post("/api/admin/server/unlock", {
+      headers: { "X-Wixy-Server-Unlock": "1" }, data: { pin },
+    });
+    const { token } = await unlock.json();
+    const request = await page.request.post(`/api/admin/server/attachments/${attachmentId}/transcribe`, {
+      headers: { "X-Wixy-Server-Token": token },
+    });
+    expect(request.ok()).toBe(true);
+    await expect(noteBubble(page, String(seq)).locator(".wx-srv-transcript-text")).toHaveText(words);
+    await page.bringToFront();
+    await tab.click();
+    const paragraph = page.locator(".wx-srv-unheard-item .wx-srv-transcript-text");
+    await expect(paragraph).toHaveText(words);
+    await expect(remote).toBeHidden({ timeout: 15_000 });
+    await expect(other.locator(".wx-srv-thread")).toBeVisible();
+    await expect(paragraph).toBeVisible();
+    await page.getByRole("button", { name: "Dismiss all", exact: true }).click();
+    await expect(page.locator(".wx-srv-unheard-empty")).toBeVisible();
+  } finally {
+    await Promise.all([reader.close(), observer.close()]);
+  }
+});
+
 test("listening, transcribing and Dismiss all sync in two tabs and an independent browser", async ({ browser }) => {
   const options = { viewport: { width: 360, height: 780 }, hasTouch: true };
   const local = await browser.newContext(options);

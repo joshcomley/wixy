@@ -131,7 +131,7 @@ import { renderServerMarkdownInto } from "./markdown";
 import { mountMessageActions, type MessageActionsController } from "./messageActions";
 import { createVoiceInbox } from "./voiceInbox";
 import { FRY_GIF_URL, GifFetchError, fetchGifFile, findGifLinks, removeGifLinks } from "./gifLink";
-import { disposeAttachmentMedia, renderAttachments, type RetryResult } from "./mediaRender";
+import { disposeAttachmentMedia, patchVoiceUrls, renderAttachments, type RetryResult } from "./mediaRender";
 import { reactionLabel, reactionOrder } from "./reactions";
 import {
   createVoiceRecorder,
@@ -198,6 +198,7 @@ export interface ServerThreadDeps {
   hooks: LockHooks;
   win: Window;
   onSettings: () => void;
+  onHistoryRetry?: () => void;
   document?: Document;
   fileViewOnceSettings?: WeakMap<File, ViewOnceDraftSettings>;
   /** Fetches GIFs (keyboard GIF links and the bundled Fry GIF). Defaults to `win.fetch`. */
@@ -2282,9 +2283,14 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   }
 
   function dismissNotes(messages: readonly Message[]): void {
+    for (const message of messages) {
+      const item = unheardItems.get(message.seq);
+      if (item) item.reading = false;
+    }
     voiceInbox.mark(messages.flatMap((message) => message.attachments
       .filter((a) => a.kind === "voice" && a.status === "ready")
       .map((a) => a.id)));
+    updateUnheard();
   }
 
   const unheardTab = documentRef.createElement("button");
@@ -2344,7 +2350,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   dismissAll.className = "wx-srv-unheard-dismiss-all";
   dismissAll.textContent = "Dismiss all";
   dismissAll.setAttribute("data-srv-gesture-exempt", "");
-  dismissAll.addEventListener("click", () => dismissNotes(unheardMessages()));
+  dismissAll.addEventListener("click", () => dismissNotes(Array.from(unheardItems.values(), (item) => item.message)));
   unheardBar.append(unheardTitle, dismissAll, unheardClose);
   const unheardList = documentRef.createElement("div");
   unheardList.className = "wx-srv-unheard-list";
@@ -2431,7 +2437,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
 
   /** Notes shown in the open view. A note you finish listening to leaves the list as soon as it
    * stops playing (it must not vanish from under you mid-playback); Dismiss removes one at once. */
-  const unheardItems = new Map<number, { message: Message; element: HTMLElement }>();
+  const unheardItems = new Map<number, { message: Message; element: HTMLElement; reading?: boolean }>();
   let unheardOpen = false;
 
   function refreshUnheardEmpty(): void {
@@ -2480,6 +2486,21 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     refreshUnheardEmpty();
   }
 
+  function patchPlayingVoice(root: HTMLElement, previous: Message, next: Message): boolean {
+    if (!Array.from(root.querySelectorAll("audio")).some((audio) => !audio.paused)) return false;
+    if (!next.attachments.every((a) => a.kind === "voice" && a.status === "ready" && a.urls.play)) return false;
+    // The same update may also contain new reactions, a refreshed quote or
+    // a transcript. The caller patches reactions and the quote in both views.
+    const stableFields = (message: Message) => ({
+      ...message, reactions: [], replyTo: null,
+      attachments: message.attachments.map((a) => ({ ...a, urls: {} })),
+    });
+    if (!differOnlyInLiveOrTranscript(stableFields(previous), stableFields(next))) return false;
+    patchVoiceUrls(root, next.attachments);
+    patchTranscriptBlocks(root, next.attachments);
+    return true;
+  }
+
   /** Keeps the open view current: new arrivals appended, deleted notes dropped, a transcript
    * change patched in place (rebuilding would cut off a note that is playing). */
   function syncUnheardView(unheard: readonly Message[]): void {
@@ -2495,9 +2516,16 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         // Listened to (or transcribed): leave the list live, but never cut a note off while it is
         // still playing — wait for it to stop, then re-run this sync.
         const playing = Array.from(item.element.querySelectorAll("audio")).some((audio) => !audio.paused);
-        if (!playing) {
+        if (item.reading) {
+          const viewport = unheardList.getBoundingClientRect();
+          item.reading = Array.from(item.element.querySelectorAll(".wx-srv-transcript-text")).some((text) => {
+            const box = text.getBoundingClientRect();
+            return box.bottom > viewport.top && box.top < viewport.bottom;
+          });
+        }
+        if (!playing && !item.reading) {
           removeUnheardItem(seq);
-        } else if (!item.element.hasAttribute("data-leaving")) {
+        } else if (playing && !item.element.hasAttribute("data-leaving")) {
           item.element.setAttribute("data-leaving", "");
           const leave = (): void => updateUnheard();
           for (const audio of Array.from(item.element.querySelectorAll("audio"))) {
@@ -2509,6 +2537,13 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         if (differOnlyInLiveOrTranscript(item.message, current)) {
           patchTranscriptBlocks(item.element, current.attachments);
           patchLiveVoiceBlocks(item.element, current.attachments);
+          item.message = current;
+        } else if (sameExceptReactions(item.message, current) ||
+                   patchPlayingVoice(item.element, item.message, current)) {
+          const reactions = item.element.querySelector<HTMLElement>(".wx-srv-reactions");
+          if (reactions) fillReactions(reactions, current);
+          const bubble = item.element.querySelector<HTMLElement>(".wx-srv-bubble");
+          if (bubble) patchBubbleQuote(bubble, current);
           item.message = current;
         } else {
           const replacement = buildUnheardItem(current);
@@ -2529,30 +2564,41 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     readTimer = null;
   }
 
+  function hasWords(attachment: Message["attachments"][number]): boolean {
+    const transcript = attachment.transcript;
+    return attachment.kind === "voice" && attachment.status === "ready" &&
+      (transcript?.status === "done" || transcript?.status === "failed") &&
+      Boolean(transcript.text?.trim()) && !voiceInbox.isHeard(attachment.id);
+  }
+
   function watchTranscripts(unheard: readonly Message[]): void {
     stopReading();
-    if (currentSession === null || unheardOpen || documentRef.hidden || !documentRef.elementFromPoint) return;
-    const candidates = unheard.filter((message) => message.attachments.some(
-      (a) => a.transcript?.status === "done" && a.transcript.text && !voiceInbox.isHeard(a.id),
-    ));
+    if (currentSession === null || documentRef.hidden || !documentRef.elementFromPoint) return;
+    const candidates = unheard.filter((message) => message.attachments.some(hasWords));
     if (!candidates.length) return;
     readTimer = win.setTimeout(() => {
       readTimer = null;
-      if (currentSession === null || documentRef.hidden || unheardOpen) return;
-      const viewport = thread.getBoundingClientRect();
+      if (currentSession === null || documentRef.hidden) return;
+      const viewport = (unheardOpen ? unheardList : thread).getBoundingClientRect();
       const ids: string[] = [];
       for (const message of candidates) {
-        const bubble = renderedMessages.get(message.seq)?.element;
+        const bubble = (unheardOpen ? unheardItems : renderedMessages).get(message.seq)?.element;
         if (!bubble || !receivedNote(message)) continue;
         for (const text of bubble.querySelectorAll<HTMLElement>(".wx-srv-transcript-text")) {
           const id = text.closest<HTMLElement>(".wx-srv-transcript")?.dataset["attachmentId"];
-          if (!id || !message.attachments.some((a) => a.id === id && a.transcript?.status === "done")) continue;
+          if (!id || !message.attachments.some((a) => a.id === id && hasWords(a))) continue;
           const box = text.getBoundingClientRect();
           const top = Math.max(box.top, viewport.top);
           const bottom = Math.min(box.bottom, viewport.bottom);
           if (bottom - top < Math.min(16, box.height) || !box.height) continue;
           const hit = documentRef.elementFromPoint(box.left + box.width / 2, (top + bottom) / 2);
-          if (hit && text.contains(hit)) ids.push(id);
+          if (hit && text.contains(hit)) {
+            ids.push(id);
+            // Keep the paragraph in place until it scrolls away. Removing
+            // it here could expose and mark the next note without a scroll.
+            const item = unheardOpen ? unheardItems.get(message.seq) : undefined;
+            if (item) item.reading = true;
+          }
         }
       }
       voiceInbox.mark(ids);
@@ -2561,7 +2607,6 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
 
   function updateUnheard(): void {
     const unheard = unheardMessages();
-    dismissAll.hidden = unheard.length === 0;
     const topY = thread.getBoundingClientRect().top;
     const scrolledOff = unheard.some((message) => {
       const element = renderedMessages.get(message.seq)?.element;
@@ -2572,6 +2617,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       unheardTab.textContent = `${unheard.length} unread voice note${unheard.length === 1 ? "" : "s"}`;
     }
     syncUnheardView(unheard);
+    dismissAll.hidden = unheard.length === 0 && !Array.from(unheardItems.values()).some((item) => item.reading);
     syncUnheardNav(unheard);
     watchTranscripts(unheard);
   }
@@ -2668,6 +2714,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     updateUnheard();
   });
   thread.addEventListener("scroll", updateUnheard, { passive: true });
+  unheardList.addEventListener("scroll", updateUnheard, { passive: true });
+  documentRef.addEventListener("visibilitychange", updateUnheard);
   thread.addEventListener("scroll", syncDayStrip, { passive: true });
   thread.addEventListener("scroll", syncDetachedChrome, { passive: true });
   // After the shared scroller's own handler has scrolled to the end of what is on screen.
@@ -2714,7 +2762,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         ? await transcribeAttachment(session, attachmentId, options)
         : await transcribeAttachment(session, attachmentId);
     } catch (error) {
-      if (error instanceof ServerLockedError) hooks.lockNow("unauthorized");
+      if (session === currentSession && error instanceof ServerLockedError) hooks.lockNow("unauthorized");
       return { kind: "failed" };
     }
   }
@@ -3134,8 +3182,12 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   function patchQuote(seq: number): void {
     const rendered = renderedMessages.get(seq);
     if (rendered === undefined) return;
-    const existing = rendered.element.querySelector<HTMLButtonElement>(".wx-srv-quote");
-    const replyTo = rendered.message.replyTo;
+    patchBubbleQuote(rendered.element, rendered.message);
+  }
+
+  function patchBubbleQuote(bubble: HTMLElement, message: Message): void {
+    const existing = bubble.querySelector<HTMLButtonElement>(".wx-srv-quote");
+    const replyTo = message.replyTo;
     if (replyTo === null) {
       existing?.remove();
       return;
@@ -3144,7 +3196,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     if (existing !== null) {
       existing.replaceWith(next);
     } else {
-      rendered.element.insertBefore(next, rendered.element.firstChild);
+      bubble.insertBefore(next, bubble.firstChild);
     }
   }
 
@@ -3892,7 +3944,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       if (
         rendered !== undefined &&
         rendered.message !== message &&
-        sameExceptReactions(rendered.message, message)
+        (sameExceptReactions(rendered.message, message) ||
+          patchPlayingVoice(rendered.element, rendered.message, message))
       ) {
         // Reactions and/or the reply quote changed: keep the bubble node, its media and any open menu.
         rendered = { message, element: rendered.element };
@@ -5115,7 +5168,11 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   }
 
   retryButton.addEventListener("click", () => {
-    if (currentSession !== null) void attach(currentSession);
+    if (currentSession === null) return;
+    // A failed first snapshot opened a message-only stream. The owner must
+    // reconnect with both cursors from the successful retry.
+    if (deps.onHistoryRetry) deps.onHistoryRetry();
+    else void attach(currentSession);
   });
 
   return {
@@ -5313,6 +5370,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     wipe,
     refreshNameChip,
     teardown(): void {
+      documentRef.removeEventListener("visibilitychange", updateUnheard);
       voiceInbox.detach();
       stopTranscriptionProbe();
       drawingLayer.teardown();

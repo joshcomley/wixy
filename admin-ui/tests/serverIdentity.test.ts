@@ -23,6 +23,16 @@ function fakeWindow(): Window {
 }
 
 describe("createServerIdentity", () => {
+  it("keeps a usable name and device id when the browser denies storage", () => {
+    const win = fakeWindow();
+    Object.defineProperty(win, "localStorage", { get() { throw new DOMException("Denied", "SecurityError"); } });
+    const identity = createServerIdentity(win);
+    identity.setName("Alex");
+    expect(identity.isMine("alex")).toBe(true);
+    expect(identity.getDeviceId()).toBe("device-uuid-1");
+    expect(identity.getDeviceId()).toBe("device-uuid-1");
+  });
+
   it("has no name before it's ever been set", () => {
     const identity = createServerIdentity(fakeWindow());
     expect(identity.getName()).toBeNull();

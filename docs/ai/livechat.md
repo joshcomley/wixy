@@ -872,9 +872,10 @@ also skips 10s. Seeking never touches the `mediaPlaying` suspension; pointer eve
 A received, ready, ordinary voice note is unread from the device's first use of the feature
 until any of the listener's tabs plays 90% naturally, requests transcription, shows or hides
 the transcript, reads the expanded text in the chat, or dismisses it. A paused seek does
-nothing. To count an expanded transcript, `thread.ts` checks for actual text under the
-pointer hit test in the visible thread after a second without scrolling. An incoming
-transcript update by itself does not count.
+nothing. To count an expanded transcript, `thread.ts` checks for text under the pointer
+hit test in the visible thread or unread list after a second without scrolling. This
+includes words retained after a failed re-transcription. Returning to a background tab
+starts a fresh second. An incoming transcript update by itself does not count.
 
 `voiceInbox.ts` uses the verified Access account. The server derives an opaque scope
 from the site secret and case-folded Access email. People sharing a sign-in share this
@@ -882,7 +883,10 @@ state, including the empty identity in local development. The display name still
 your own messages. The first account to upgrade on a browser inherits its old
 `wx-srv-voice-heard` cache. Each scope now keeps its own `{since, ids}` in local storage
 (latest 1000 IDs), merges storage events, and reconciles previously local reads as pages load.
-A blocked cache leaves memory and server sync working. A failed write retries while unlocked.
+A blocked cache leaves the display name, device ID and local reads in memory for the
+current visit. A failed write retries while unlocked. Reads during a token renewal
+stay provisional until the account is confirmed. Retrying a failed first history request
+restores both stream cursors and saves reads made while only the message stream was available.
 
 Each `voice_heard` row is unique by attachment and scope. A private sequence lets the
 [history and stream contracts](contracts.md) replay concurrent additions across tabs,
@@ -894,7 +898,9 @@ When a loaded unread note scrolls off the top, `.wx-srv-unheard-tab` opens the l
 below the chat header. **Dismiss all** marks the current list in batches of up to 256
 attachment IDs. Each item still has Dismiss and Go to message. Neither action deletes
 notes. The count, list and navigation refresh together. An active player stays in the list
-until pause or end, and transcripts update in place. Lock and teardown close the list.
+until pause or end. The player takes a renewed URL when playback stops. A transcript
+read in the list stops counting immediately and stays visible until it scrolls away
+or is dismissed. Lock and teardown close the list.
 
 **Going to each unheard note in the chat** (`thread.ts`, decisions/00207). Each list item also has
 **Go to message** (`.wx-srv-unheard-goto`, a gesture boundary): it closes the list and reveals that

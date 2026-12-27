@@ -64,6 +64,9 @@ export const createServerChatView: CreateServerChatView = (deps) => {
     hooks,
     win,
     onSettings: () => settingsSheet.open(),
+    onHistoryRetry: () => {
+      if (currentSession !== null) showThreadAndConnect(currentSession);
+    },
   });
   const calls = createCallController({
     win, hooks, isMicBusy: () => thread.isMicBusy(), onBusy: (busy) => thread.setCallBusy(busy),

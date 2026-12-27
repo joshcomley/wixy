@@ -111,6 +111,29 @@ afterEach(() => {
 });
 
 describe("heard store", () => {
+  it("holds reads during renewal until the account is known", () => {
+    const storage = new Map<string, string>();
+    const inbox = createVoiceInbox(memoryWindow(storage), vi.fn(), vi.fn(), () => true);
+    const page = (scope: string) => ({
+      messages: [voiceMessage(1, "Cupcake", "a1")], hasMore: false, cursor: 0,
+      voiceHeard: { scope, cursor: 0, ids: [] },
+    });
+    inbox.attach(SESSION, page("first"));
+    inbox.beginRefresh();
+    inbox.mark(["a1"]);
+    expect(inbox.isHeard("a1")).toBe(true);
+    inbox.attach({ ...SESSION, token: "other" }, page("other"));
+    expect(inbox.isHeard("a1")).toBe(false);
+    inbox.attach(SESSION, page("first"));
+    expect(inbox.isHeard("a1")).toBe(false);
+    expect(markVoiceHeard).not.toHaveBeenCalled();
+    inbox.beginRefresh();
+    inbox.mark(["a1"]);
+    inbox.attach({ ...SESSION, token: "renewed" }, page("first"));
+    expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith({ ...SESSION, token: "renewed" }, ["a1"]);
+    inbox.detach();
+  });
+
   it("imports local reads for the first account only and drops superseded session responses", async () => {
     const storage = new Map([["wx-srv-voice-heard", JSON.stringify({ since: 123, ids: ["old"] })]]);
     const lock = vi.fn();
@@ -196,6 +219,223 @@ describe("heard store", () => {
 });
 
 describe("unheard voice notes", () => {
+  it("saves a streamed listen after retrying the first failed history request", async () => {
+    stubLayout(new Set(["1"]));
+    const note = voiceMessage(1, "Cupcake", "a1");
+    getHistory.mockRejectedValueOnce(new Error("offline"));
+    const { view } = await mount([note], new Map(), { scope: "a", cursor: 0, ids: [] });
+    view.handleStreamEvent({ type: "message", message: note });
+    view.element.querySelector("audio")!.dispatchEvent(new Event("ended"));
+    expect(markVoiceHeard).not.toHaveBeenCalled();
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-history-error button")!.click();
+    await flush();
+    expect(view.voiceCursor).toBe(0);
+    expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+    expect(view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.hidden).toBe(true);
+    view.teardown();
+  });
+
+  it("counts an expanded transcript in the unread list without counting the covered thread", async () => {
+    vi.useFakeTimers();
+    const original = document.elementFromPoint;
+    try {
+      stubLayout(new Set(["1", "2"]));
+      const note = voiceMessage(1, "Cupcake", "a1");
+      const words: Message = { ...note, attachments: [{ ...note.attachments[0]!, transcript: { status: "done", text: "Words" } }] };
+      const { view } = await mount([words, voiceMessage(2, "Cupcake", "a2")], new Map(), { scope: "a", cursor: 0, ids: [] });
+      view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+      const list = view.element.querySelector<HTMLElement>(".wx-srv-unheard-list")!;
+      document.elementFromPoint = () => list;
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(markVoiceHeard).not.toHaveBeenCalled();
+      document.elementFromPoint = () => list.querySelector(".wx-srv-transcript-text");
+      list.dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+      // A reader should still be able to finish the paragraph. Removing it
+      // immediately could pull the next unread transcript under the pointer.
+      expect(list.querySelector(".wx-srv-transcript-text")?.textContent).toBe("Words");
+      const text = list.querySelector<HTMLElement>(".wx-srv-transcript-text")!;
+      Object.defineProperty(text, "getBoundingClientRect", { value: () => ({ top: -100, bottom: -20, height: 80 }) });
+      list.dispatchEvent(new Event("scroll"));
+      expect(list.querySelectorAll(".wx-srv-unheard-item")).toHaveLength(1);
+      view.teardown();
+    } finally {
+      document.elementFromPoint = original;
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps Dismiss all available for a list of already counted, visible paragraphs", async () => {
+    vi.useFakeTimers();
+    const original = document.elementFromPoint;
+    try {
+      stubLayout(new Set(["1"]));
+      const note = voiceMessage(1, "Cupcake", "a1");
+      const words: Message = { ...note, attachments: [{ ...note.attachments[0]!, transcript: { status: "done", text: "Words" } }] };
+      const { view } = await mount([words], new Map(), { scope: "a", cursor: 0, ids: [] });
+      const list = view.element.querySelector<HTMLElement>(".wx-srv-unheard-list")!;
+      document.elementFromPoint = () => list.querySelector(".wx-srv-transcript-text");
+      view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+      const all = view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-dismiss-all")!;
+      expect(all.hidden).toBe(false);
+      all.click();
+      expect(list.childElementCount).toBe(0);
+      expect(all.hidden).toBe(true);
+      expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+      view.teardown();
+    } finally {
+      document.elementFromPoint = original;
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts a fresh read window on return from a background transcript update", async () => {
+    vi.useFakeTimers();
+    const original = document.elementFromPoint;
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    try {
+      stubLayout(new Set());
+      const note = voiceMessage(1, "Cupcake", "a1");
+      const { view } = await mount([note], new Map(), { scope: "a", cursor: 0, ids: [] });
+      document.elementFromPoint = () => view.element.querySelector(".wx-srv-transcript-text");
+      view.handleStreamEvent({ type: "message_updated", message: {
+        ...note, attachments: [{ ...note.attachments[0]!, transcript: { status: "done", text: "Words" } }],
+      } });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(markVoiceHeard).not.toHaveBeenCalled();
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(800);
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(markVoiceHeard).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+      view.teardown();
+    } finally {
+      document.elementFromPoint = original;
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts visible words retained after a failed re-transcription", async () => {
+    vi.useFakeTimers();
+    const original = document.elementFromPoint;
+    try {
+      stubLayout(new Set());
+      const note = voiceMessage(1, "Cupcake", "a1");
+      const message: Message = { ...note, attachments: [{ ...note.attachments[0]!, transcript: { status: "failed", text: "Prior words" } }] };
+      document.elementFromPoint = () => document.querySelector(".wx-srv-transcript-text");
+      const { view } = await mount([message], new Map(), { scope: "a", cursor: 0, ids: [] });
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+      view.teardown();
+    } finally {
+      document.elementFromPoint = original;
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a playing note in the list when another participant reacts", async () => {
+    stubLayout(new Set(["1"]));
+    const note = voiceMessage(1, "Cupcake", "a1");
+    const { view } = await mount([note], new Map(), { scope: "a", cursor: 0, ids: [] });
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+    const item = view.element.querySelector<HTMLElement>(".wx-srv-unheard-item")!;
+    const audio = item.querySelector("audio")!;
+    Object.defineProperty(audio, "paused", { value: false });
+    view.handleStreamEvent({ type: "message_updated", message: {
+      ...note, reactions: [{ emoji: "❤️", count: 1, senders: ["Cupcake"] }],
+    } });
+    expect(item.isConnected).toBe(true);
+    expect(item.querySelector("audio")).toBe(audio);
+    expect(item.querySelector(".wx-srv-reaction-chip")).not.toBeNull();
+    view.teardown();
+  });
+
+  it("preserves both players when a reaction and a signature change arrive together", async () => {
+    stubLayout(new Set(["1"]));
+    const note = voiceMessage(1, "Cupcake", "a1");
+    const { view } = await mount([note], new Map(), { scope: "a", cursor: 0, ids: [] });
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+    const players = Array.from(view.element.querySelectorAll("audio"));
+    expect(players).toHaveLength(2);
+    for (const player of players) Object.defineProperty(player, "paused", { value: false });
+    view.handleStreamEvent({ type: "message_updated", message: {
+      ...note, reactions: [{ emoji: "❤️", count: 1, senders: ["Cupcake"] }],
+      attachments: [{ ...note.attachments[0]!, urls: { play: "/new-signature" } }],
+    } });
+    expect(players.every((player) => player.isConnected)).toBe(true);
+    expect(view.element.querySelectorAll(".wx-srv-reaction-chip")).toHaveLength(2);
+    view.teardown();
+  });
+
+  it("discards a pending voice URL on lock even if a pause arrives late", async () => {
+    const note = voiceMessage(1, "Cupcake", "a1");
+    const voiceHeard = { scope: "a", cursor: 0, ids: [] };
+    const { view } = await mount([note], new Map(), voiceHeard);
+    const audio = view.element.querySelector<HTMLAudioElement>("audio")!;
+    let paused = false;
+    Object.defineProperty(audio, "paused", { get: () => paused });
+    getHistory.mockResolvedValueOnce({ messages: [{
+      ...note, attachments: [{ ...note.attachments[0]!, urls: { play: "/renewed" } }],
+    }], hasMore: false, cursor: 0, voiceHeard });
+    await view.attach({ ...SESSION, token: "renewed" });
+    expect(view.element.querySelector("audio")).toBe(audio);
+    view.detach();
+    paused = true;
+    audio.dispatchEvent(new Event("pause"));
+    expect(audio.hasAttribute("src")).toBe(false);
+    view.teardown();
+  });
+
+  it("keeps a playing note through a replacement signature and uses the new URL after pause", async () => {
+    stubLayout(new Set(["1"]));
+    const note = voiceMessage(1, "Cupcake", "a1");
+    const voiceHeard = { scope: "a", cursor: 0, ids: [] };
+    const { view } = await mount([note], new Map(), voiceHeard);
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+    const item = view.element.querySelector<HTMLElement>(".wx-srv-unheard-item")!;
+    const audio = item.querySelector("audio")!;
+    const threadAudio = view.element.querySelector<HTMLAudioElement>(".wx-srv-message-list audio")!;
+    let paused = false;
+    Object.defineProperty(audio, "paused", { get: () => paused });
+    Object.defineProperty(threadAudio, "paused", { get: () => paused });
+    getHistory.mockResolvedValueOnce({ messages: [{
+      ...note, attachments: [{ ...note.attachments[0]!, urls: { play: "/renewed" } }],
+    }], hasMore: false, cursor: 0, voiceHeard });
+    await view.attach({ ...SESSION, token: "renewed" });
+    expect(view.element.querySelector(".wx-srv-message-list audio")).toBe(threadAudio);
+    expect(item.isConnected).toBe(true);
+    expect(item.querySelector("audio")).toBe(audio);
+    expect(audio.getAttribute("src")).toBe("/v");
+    paused = true;
+    audio.dispatchEvent(new Event("pause"));
+    threadAudio.dispatchEvent(new Event("pause"));
+    expect(threadAudio.getAttribute("src")).toBe("/renewed");
+    expect(view.element.querySelector(".wx-srv-unheard-item audio")?.getAttribute("src")).toBe("/renewed");
+    view.teardown();
+  });
+
+  it("does not lock a replacement session on a late transcription rejection", async () => {
+    getUsage.mockResolvedValue({ transcriptionAvailable: true });
+    const { view, lockHooks } = await mount([voiceMessage(1, "Cupcake", "a1")], new Map(), { scope: "a", cursor: 0, ids: [] });
+    let fail!: (error: Error) => void;
+    transcribeAttachment.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-transcript-start")!.click();
+    await view.attach({ ...SESSION, token: "renewed" });
+    fail(new ServerLockedError());
+    await flush();
+    expect(lockHooks.lockNow).not.toHaveBeenCalled();
+    view.teardown();
+  });
+
   it("a superseded save cannot lock a renewed session while its history is pending", async () => {
     stubLayout(new Set(["1"]));
     const messages = [voiceMessage(1, "Cupcake", "a1")];

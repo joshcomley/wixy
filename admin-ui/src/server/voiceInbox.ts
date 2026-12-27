@@ -14,7 +14,7 @@ export function createVoiceInbox(
   let heard = createHeardStore(win);
   let scope: string | undefined;
   let session: ServerSession | null = null;
-  let renewing = false;
+  let duringRefresh: Set<string> | null = null;
   let cursor: number | null = null;
   let unlisten: (() => void) | undefined;
   let retry: number | undefined;
@@ -30,7 +30,7 @@ export function createVoiceInbox(
     retry = undefined;
     sending = false;
     session = null;
-    renewing = false;
+    duringRefresh = null;
     cursor = null;
   }
 
@@ -83,22 +83,27 @@ export function createVoiceInbox(
   return {
     get cursor() { return cursor; },
     since: () => heard.since(),
-    isHeard: (id: string) => heard.isHeard(id),
+    isHeard: (id: string) => duringRefresh?.has(id) || heard.isHeard(id),
     beginRefresh(): void {
-      if (session === null) return;
-      // Keep local progress while the player is running through a token
-      // renewal, but wait for the new snapshot to confirm the same account.
+      if (duringRefresh !== null) return;
+      // A message-only stream may already supply playable notes after a failed
+      // first snapshot. Hold those reads in memory through a history retry.
       detach();
-      renewing = true;
+      duringRefresh = new Set();
     },
     attach(next: ServerSession, page: HistoryPage): void {
+      const nextScope = page.voiceHeard?.scope;
+      const provisional = scope === undefined || scope === nextScope ? duringRefresh : null;
       detach();
       session = next;
-      const nextScope = page.voiceHeard?.scope;
       if (scope !== nextScope) {
         pending.clear();
         scope = nextScope;
         heard = createHeardStore(win, Date.now, scope);
+      }
+      if (provisional?.size) {
+        heard.markMany(Array.from(provisional));
+        if (scope !== undefined) for (const id of provisional) pending.add(id);
       }
       cursor = page.voiceHeard?.cursor ?? null;
       unlisten = heard.listen(changed);
@@ -108,9 +113,14 @@ export function createVoiceInbox(
     include,
     receive,
     mark(ids: readonly string[]): void {
-      if (session === null && !renewing) return;
+      if (session === null && duringRefresh === null) return;
       const fresh = ids.filter((id) => !heard.isHeard(id));
       if (!fresh.length) return;
+      if (duringRefresh !== null) {
+        for (const id of fresh) duringRefresh.add(id);
+        changed();
+        return;
+      }
       heard.markMany(fresh);
       if (scope !== undefined) for (const id of fresh) pending.add(id);
       changed();
