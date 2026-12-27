@@ -2493,7 +2493,11 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
 
   function patchVoiceInPlace(root: HTMLElement, previous: Message, next: Message, reading = false): boolean {
     const players = root.querySelectorAll<HTMLMediaElement>("audio, video");
-    if (!reading && !Array.from(players).some((player) => !player.paused)) return false;
+    const hasPlaybackPosition = Array.from(players).some((player) =>
+      !player.paused || (!player.ended && player.currentTime > 0)
+    );
+    // A lightbox can still be open after the last player pauses.
+    if (!reading && !hasPlaybackPosition && !next.attachments.some((a) => a.kind === "photo")) return false;
     if (!next.attachments.some((a) => a.kind === "voice")) return false;
     if (!next.attachments.every((a) => a.status === "ready" && (a.kind === "photo" ? a.urls.full : a.urls.play))) return false;
     // The same update may also contain new reactions, a refreshed quote or
@@ -3119,6 +3123,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     return renderAttachments(message.attachments, {
       hooks,
       openLightbox: (src, alt) => lightbox.open(src, alt),
+      refreshLightbox: lightbox.refreshSource,
       transcription,
       onVoiceListened: (attachmentId) => markHeard(attachmentId),
       retryAttachment: retryFailedAttachment,

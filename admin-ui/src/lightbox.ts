@@ -8,6 +8,8 @@ export interface Lightbox {
   /** Opens (replacing any already-open instance) showing `src` as an <img>,
    * with `alt` as both its alt text and the dialog's aria-label. */
   open(src: string, alt: string): void;
+  /** Renew the displayed image in place if it still uses the previous URL. */
+  refreshSource(previous: string, next: string): void;
   close(): void;
   /** Alias for `close()` — the panel-teardown call site reads more clearly
    * as "dispose whatever's open" than "close". */
@@ -16,10 +18,18 @@ export interface Lightbox {
 
 export function mountLightbox(host?: HTMLElement): Lightbox {
   let cleanup: (() => void) | null = null;
+  let displayed: HTMLImageElement | null = null;
 
   function close(): void {
     cleanup?.();
     cleanup = null;
+    displayed = null;
+  }
+
+  function refreshSource(previous: string, next: string): void {
+    if (displayed && previous !== next && displayed.getAttribute("src") === previous) {
+      displayed.src = next;
+    }
   }
 
   function open(src: string, alt: string): void {
@@ -30,6 +40,7 @@ export function mountLightbox(host?: HTMLElement): Lightbox {
     overlay.setAttribute("aria-modal", "true");
     overlay.setAttribute("aria-label", alt || "Attached image");
     const image = document.createElement("img");
+    displayed = image;
     image.src = src;
     image.alt = alt;
     const closeButton = document.createElement("button");
@@ -58,5 +69,5 @@ export function mountLightbox(host?: HTMLElement): Lightbox {
     closeButton.focus();
   }
 
-  return { open, close, teardown: close };
+  return { open, refreshSource, close, teardown: close };
 }

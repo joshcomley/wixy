@@ -910,7 +910,9 @@ attachment IDs. Each item still has Dismiss and Go to message. Neither action de
 notes. The count, list and navigation refresh together. A message with playing audio or
 video stays in the list until all its players pause or end. On renewal, a ready message
 with a voice note keeps its playing media in place, including when it also contains
-photos or videos. The players take their renewed URLs when playback stops. A transcript
+photos or videos. The players take their renewed URLs when playback stops. Paused,
+unfinished players keep their position. An open photo refreshes in place only if
+the lightbox still shows the previous URL for that photo. A transcript
 read in the list stops counting immediately and stays visible until it scrolls away
 or is dismissed. These retained copies still receive quote removals, reactions and
 refreshed media URLs. Lock and teardown close the list.

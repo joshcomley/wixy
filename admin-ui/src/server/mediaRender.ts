@@ -69,6 +69,7 @@ export interface MediaRenderContext {
   readonly hooks: MediaRenderHooks;
   /** P5a supplies the shared lightbox opener; this module never owns a second one. */
   readonly openLightbox?: (source: string, alt: string) => void;
+  readonly refreshLightbox?: (previous: string, next: string) => void;
   /** When present, every ready voice note gets the opt-in Transcribe control beneath it. */
   readonly transcription?: TranscriptionContext;
   /** Called once per voice note when playback reaches `HEARD_THRESHOLD` of its length (or it
@@ -232,6 +233,7 @@ function renderPhotoButton(
   const animated = attachment.animated === true && attachment.urls.full !== undefined;
   let full = attachment.urls.full;
   const updatePhoto = ({ urls }: Attachment): void => {
+    if (full && urls.full && full !== urls.full) context.refreshLightbox?.(full, urls.full);
     full = urls.full;
     const src = animated ? full : urls.thumb ?? full;
     if (src !== undefined && image.getAttribute("src") !== src) image.src = src;

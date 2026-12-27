@@ -6,6 +6,24 @@ describe("mountLightbox", () => {
     document.body.innerHTML = "";
   });
 
+  it("refreshes only the photo still open and ignores a late refresh after close", () => {
+    const lightbox = mountLightbox();
+    lightbox.open("/one", "First");
+    lightbox.open("/two", "Second");
+    const image = document.querySelector<HTMLImageElement>(".wx-chat-lightbox img")!;
+    const focused = document.activeElement;
+    lightbox.refreshSource("/one", "/one-renewed");
+    expect(image.getAttribute("src")).toBe("/two");
+    lightbox.refreshSource("/two", "/two-renewed");
+    expect(image.getAttribute("src")).toBe("/two-renewed");
+    expect(image.alt).toBe("Second");
+    expect(document.activeElement).toBe(focused);
+    lightbox.close();
+    lightbox.refreshSource("/two-renewed", "/too-late");
+    expect(image.getAttribute("src")).toBe("/two-renewed");
+    expect(document.querySelector(".wx-chat-lightbox")).toBeNull();
+  });
+
   it("opens onto document.body by default, with the image, alt, and close button", () => {
     const lightbox = mountLightbox();
     lightbox.open("https://example.test/photo.webp", "a garden gnome");
