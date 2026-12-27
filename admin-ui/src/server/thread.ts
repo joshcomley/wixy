@@ -2486,8 +2486,8 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     refreshUnheardEmpty();
   }
 
-  function patchPlayingVoice(root: HTMLElement, previous: Message, next: Message): boolean {
-    if (!Array.from(root.querySelectorAll("audio")).some((audio) => !audio.paused)) return false;
+  function patchVoiceInPlace(root: HTMLElement, previous: Message, next: Message, reading = false): boolean {
+    if (!reading && !Array.from(root.querySelectorAll("audio")).some((audio) => !audio.paused)) return false;
     if (!next.attachments.every((a) => a.kind === "voice" && a.status === "ready" && a.urls.play)) return false;
     // The same update may also contain new reactions, a refreshed quote or
     // a transcript. The caller patches reactions and the quote in both views.
@@ -2512,7 +2512,9 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
       const current = confirmedBySeq.get(seq);
       if (current === undefined) {
         removeUnheardItem(seq);
-      } else if (!messageIsUnheard(current)) {
+        continue;
+      }
+      if (!messageIsUnheard(current)) {
         // Listened to (or transcribed): leave the list live, but never cut a note off while it is
         // still playing — wait for it to stop, then re-run this sync.
         const playing = Array.from(item.element.querySelectorAll("audio")).some((audio) => !audio.paused);
@@ -2525,6 +2527,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         }
         if (!playing && !item.reading) {
           removeUnheardItem(seq);
+          continue;
         } else if (playing && !item.element.hasAttribute("data-leaving")) {
           item.element.setAttribute("data-leaving", "");
           const leave = (): void => updateUnheard();
@@ -2533,13 +2536,16 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
             audio.addEventListener("pause", leave, { once: true });
           }
         }
-      } else if (current !== item.message) {
+      }
+      // Retained copies still need in-place updates, especially removal of
+      // a deleted quote while the listener is playing or reading the note.
+      if (current !== item.message) {
         if (differOnlyInLiveOrTranscript(item.message, current)) {
           patchTranscriptBlocks(item.element, current.attachments);
           patchLiveVoiceBlocks(item.element, current.attachments);
           item.message = current;
         } else if (sameExceptReactions(item.message, current) ||
-                   patchPlayingVoice(item.element, item.message, current)) {
+                   patchVoiceInPlace(item.element, item.message, current, item.reading)) {
           const reactions = item.element.querySelector<HTMLElement>(".wx-srv-reactions");
           if (reactions) fillReactions(reactions, current);
           const bubble = item.element.querySelector<HTMLElement>(".wx-srv-bubble");
@@ -2559,9 +2565,11 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   // after scrolling stops. Receiving a transcript in the background, or having
   // the text covered by another view, is not a read.
   let readTimer: number | null = null;
+  let visibleSince = new Map<string, number>();
   function stopReading(): void {
     if (readTimer !== null) win.clearTimeout(readTimer);
     readTimer = null;
+    visibleSince.clear();
   }
 
   function hasWords(attachment: Message["attachments"][number]): boolean {
@@ -2572,37 +2580,51 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
   }
 
   function watchTranscripts(unheard: readonly Message[]): void {
-    stopReading();
+    if (readTimer !== null) win.clearTimeout(readTimer);
+    readTimer = null;
+    const previous = visibleSince;
+    visibleSince = new Map();
     if (currentSession === null || documentRef.hidden || !documentRef.elementFromPoint) return;
     const candidates = unheard.filter((message) => message.attachments.some(hasWords));
     if (!candidates.length) return;
-    readTimer = win.setTimeout(() => {
-      readTimer = null;
-      if (currentSession === null || documentRef.hidden) return;
-      const viewport = (unheardOpen ? unheardList : thread).getBoundingClientRect();
-      const ids: string[] = [];
-      for (const message of candidates) {
-        const bubble = (unheardOpen ? unheardItems : renderedMessages).get(message.seq)?.element;
-        if (!bubble || !receivedNote(message)) continue;
-        for (const text of bubble.querySelectorAll<HTMLElement>(".wx-srv-transcript-text")) {
-          const id = text.closest<HTMLElement>(".wx-srv-transcript")?.dataset["attachmentId"];
-          if (!id || !message.attachments.some((a) => a.id === id && hasWords(a))) continue;
-          const box = text.getBoundingClientRect();
-          const top = Math.max(box.top, viewport.top);
-          const bottom = Math.min(box.bottom, viewport.bottom);
-          if (bottom - top < Math.min(16, box.height) || !box.height) continue;
-          const hit = documentRef.elementFromPoint(box.left + box.width / 2, (top + bottom) / 2);
-          if (hit && text.contains(hit)) {
-            ids.push(id);
-            // Keep the paragraph in place until it scrolls away. Removing
-            // it here could expose and mark the next note without a scroll.
-            const item = unheardOpen ? unheardItems.get(message.seq) : undefined;
-            if (item) item.reading = true;
-          }
+    const viewport = (unheardOpen ? unheardList : thread).getBoundingClientRect();
+    const ids: string[] = [];
+    const now = Date.now();
+    let delay = Infinity;
+    for (const message of candidates) {
+      const bubble = (unheardOpen ? unheardItems : renderedMessages).get(message.seq)?.element;
+      if (!bubble || !receivedNote(message)) continue;
+      for (const text of bubble.querySelectorAll<HTMLElement>(".wx-srv-transcript-text")) {
+        const id = text.closest<HTMLElement>(".wx-srv-transcript")?.dataset["attachmentId"];
+        if (!id || !message.attachments.some((a) => a.id === id && hasWords(a))) continue;
+        const box = text.getBoundingClientRect();
+        const top = Math.max(box.top, viewport.top);
+        const bottom = Math.min(box.bottom, viewport.bottom);
+        if (bottom - top < Math.min(16, box.height) || !box.height) continue;
+        const hit = documentRef.elementFromPoint(box.left + box.width / 2, (top + bottom) / 2);
+        if (!hit || !text.contains(hit)) {
+          // A sheet can uncover the same paragraph without scrolling or a message update.
+          delay = Math.min(delay, 1000);
+          continue;
         }
+        const start = previous.get(id) ?? now;
+        const remaining = 1000 - (now - start);
+        if (remaining > 0) {
+          visibleSince.set(id, start);
+          delay = Math.min(delay, remaining);
+          continue;
+        }
+        ids.push(id);
+        // Keep the paragraph in place until it scrolls away. Removing
+        // it here could expose and mark the next note without a scroll.
+        const item = unheardOpen ? unheardItems.get(message.seq) : undefined;
+        if (item) item.reading = true;
       }
-      voiceInbox.mark(ids);
-    }, 1000);
+    }
+    if (Number.isFinite(delay)) {
+      readTimer = win.setTimeout(() => watchTranscripts(unheardMessages()), delay);
+    }
+    voiceInbox.mark(ids);
   }
 
   function updateUnheard(): void {
@@ -2713,9 +2735,15 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     closeUnheardNav();
     updateUnheard();
   });
-  thread.addEventListener("scroll", updateUnheard, { passive: true });
-  unheardList.addEventListener("scroll", updateUnheard, { passive: true });
-  documentRef.addEventListener("visibilitychange", updateUnheard);
+  function restartReading(event: Event): void {
+    // The thread may scroll to follow incoming messages behind the open list.
+    if (event.type === "scroll" && event.currentTarget !== (unheardOpen ? unheardList : thread)) return;
+    stopReading();
+    updateUnheard();
+  }
+  thread.addEventListener("scroll", restartReading, { passive: true });
+  unheardList.addEventListener("scroll", restartReading, { passive: true });
+  documentRef.addEventListener("visibilitychange", restartReading);
   thread.addEventListener("scroll", syncDayStrip, { passive: true });
   thread.addEventListener("scroll", syncDetachedChrome, { passive: true });
   // After the shared scroller's own handler has scrolled to the end of what is on screen.
@@ -3945,7 +3973,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
         rendered !== undefined &&
         rendered.message !== message &&
         (sameExceptReactions(rendered.message, message) ||
-          patchPlayingVoice(rendered.element, rendered.message, message))
+          patchVoiceInPlace(rendered.element, rendered.message, message))
       ) {
         // Reactions and/or the reply quote changed: keep the bubble node, its media and any open menu.
         rendered = { message, element: rendered.element };
@@ -5057,7 +5085,9 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     canvasPane.attach(session);
     if (voiceRecorder === null) voiceRecorder = createRecorder();
     const requestGeneration = contentGeneration;
-    const oldestSeqAtAttach = historyLoaded ? oldestLoadedSeq() : null;
+    // Even before the first successful history load, the fallback stream can
+    // have populated older bubbles. Their markers may precede the new cursor.
+    const oldestSeqAtAttach = oldestLoadedSeq();
     const retainedSeqsAtAttach = new Set(confirmedBySeq.keys());
     historyErrorRow.hidden = true;
     try {
@@ -5370,7 +5400,7 @@ export function mountServerThread(deps: ServerThreadDeps): ServerThreadView {
     wipe,
     refreshNameChip,
     teardown(): void {
-      documentRef.removeEventListener("visibilitychange", updateUnheard);
+      documentRef.removeEventListener("visibilitychange", restartReading);
       voiceInbox.detach();
       stopTranscriptionProbe();
       drawingLayer.teardown();

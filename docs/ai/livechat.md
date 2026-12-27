@@ -875,7 +875,10 @@ the transcript, reads the expanded text in the chat, or dismisses it. A paused s
 nothing. To count an expanded transcript, `thread.ts` checks for text under the pointer
 hit test in the visible thread or unread list after a second without scrolling. This
 includes words retained after a failed re-transcription. Returning to a background tab
-starts a fresh second. An incoming transcript update by itself does not count.
+starts a fresh second. Covered paragraphs within the viewport are checked once a second
+so closing a sheet starts a new read interval without requiring a scroll. Unrelated
+updates and scrolling behind the list leave the visible paragraph's interval intact.
+An incoming transcript update by itself does not count.
 
 `voiceInbox.ts` uses the verified Access account. The server derives an opaque scope
 from the site secret and case-folded Access email. People sharing a sign-in share this
@@ -887,6 +890,7 @@ A blocked cache leaves the display name, device ID and local reads in memory for
 current visit. A failed write retries while unlocked. Reads during a token renewal
 stay provisional until the account is confirmed. Retrying a failed first history request
 restores both stream cursors and saves reads made while only the message stream was available.
+The retry loads markers back to the oldest message already shown by that stream.
 
 Each `voice_heard` row is unique by attachment and scope. A private sequence lets the
 [history and stream contracts](contracts.md) replay concurrent additions across tabs,
@@ -900,7 +904,8 @@ attachment IDs. Each item still has Dismiss and Go to message. Neither action de
 notes. The count, list and navigation refresh together. An active player stays in the list
 until pause or end. The player takes a renewed URL when playback stops. A transcript
 read in the list stops counting immediately and stays visible until it scrolls away
-or is dismissed. Lock and teardown close the list.
+or is dismissed. These retained copies still receive quote removals, reactions and
+refreshed media URLs. Lock and teardown close the list.
 
 **Going to each unheard note in the chat** (`thread.ts`, decisions/00207). Each list item also has
 **Go to message** (`.wx-srv-unheard-goto`, a gesture boundary): it closes the list and reveals that

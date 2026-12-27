@@ -235,6 +235,92 @@ describe("unheard voice notes", () => {
     view.teardown();
   });
 
+  it("recovers a remote read on a streamed note older than the first retry page", async () => {
+    stubLayout(new Set(["1"]));
+    const note = voiceMessage(1, "Cupcake", "a1");
+    const newer = Array.from({ length: 50 }, (_, index) => voiceMessage(index + 2, "Josh", "mine" + index));
+    getHistory.mockRejectedValueOnce(new Error("offline"));
+    const { view } = await mount(newer, new Map(), { scope: "a", cursor: 5, ids: [] });
+    view.handleStreamEvent({ type: "message", message: note });
+    const tab = view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!;
+    expect(tab.hidden).toBe(false);
+    getHistory.mockResolvedValueOnce({
+      messages: newer, hasMore: true, cursor: 51, voiceHeard: { scope: "a", cursor: 5, ids: [] },
+    }).mockResolvedValueOnce({
+      messages: [note], hasMore: false, cursor: 51, voiceHeard: { scope: "a", cursor: null, ids: ["a1"] },
+    });
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-history-error button")!.click();
+    await flush();
+    expect(view.voiceCursor).toBe(5);
+    expect(tab.hidden).toBe(true);
+    expect(markVoiceHeard).not.toHaveBeenCalled();
+    view.teardown();
+  });
+
+  it("keeps the visible read interval through unrelated incoming messages", async () => {
+    vi.useFakeTimers();
+    const original = document.elementFromPoint;
+    try {
+      stubLayout(new Set());
+      const note = voiceMessage(1, "Cupcake", "a1");
+      const words: Message = { ...note, attachments: [{ ...note.attachments[0]!, transcript: { status: "done", text: "Words" } }] };
+      document.elementFromPoint = () => document.querySelector(".wx-srv-transcript-text");
+      const { view } = await mount([words], new Map(), { scope: "a", cursor: 0, ids: [] });
+      await vi.advanceTimersByTimeAsync(600);
+      view.handleStreamEvent({ type: "message", message: voiceMessage(2, "Josh", "mine") });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+      view.teardown();
+    } finally {
+      document.elementFromPoint = original;
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the unread list's read interval when the covered thread scrolls", async () => {
+    vi.useFakeTimers();
+    const original = document.elementFromPoint;
+    try {
+      stubLayout(new Set(["1"]));
+      const note = voiceMessage(1, "Cupcake", "a1");
+      const words: Message = { ...note, attachments: [{ ...note.attachments[0]!, transcript: { status: "done", text: "Words" } }] };
+      const { view } = await mount([words], new Map(), { scope: "a", cursor: 0, ids: [] });
+      const list = view.element.querySelector<HTMLElement>(".wx-srv-unheard-list")!;
+      document.elementFromPoint = () => list.querySelector(".wx-srv-transcript-text");
+      view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+      await vi.advanceTimersByTimeAsync(650);
+      view.element.querySelector(".wx-srv-thread")!.dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(400);
+      expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+      view.teardown();
+    } finally {
+      document.elementFromPoint = original;
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts a transcript exposed by closing an overlay without scrolling", async () => {
+    vi.useFakeTimers();
+    const original = document.elementFromPoint;
+    try {
+      stubLayout(new Set());
+      const note = voiceMessage(1, "Cupcake", "a1");
+      const words: Message = { ...note, attachments: [{ ...note.attachments[0]!, transcript: { status: "done", text: "Words" } }] };
+      document.elementFromPoint = () => document.body;
+      const { view } = await mount([words], new Map(), { scope: "a", cursor: 0, ids: [] });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(markVoiceHeard).not.toHaveBeenCalled();
+      document.elementFromPoint = () => view.element.querySelector(".wx-srv-transcript-text");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(markVoiceHeard).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+      view.teardown();
+    } finally {
+      document.elementFromPoint = original;
+      vi.useRealTimers();
+    }
+  });
   it("counts an expanded transcript in the unread list without counting the covered thread", async () => {
     vi.useFakeTimers();
     const original = document.elementFromPoint;
@@ -342,6 +428,57 @@ describe("unheard voice notes", () => {
     }
   });
 
+  it("keeps the visible paragraph in place when a signature renews after reading", async () => {
+    vi.useFakeTimers();
+    const original = document.elementFromPoint;
+    try {
+      stubLayout(new Set(["1"]));
+      const note = voiceMessage(1, "Cupcake", "a1");
+      const words: Message = { ...note, attachments: [{ ...note.attachments[0]!, transcript: { status: "done", text: "Words" } }] };
+      const { view } = await mount([words], new Map(), { scope: "a", cursor: 0, ids: [] });
+      const list = view.element.querySelector<HTMLElement>(".wx-srv-unheard-list")!;
+      document.elementFromPoint = () => list.querySelector(".wx-srv-transcript-text");
+      view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+      await vi.advanceTimersByTimeAsync(1200);
+      const item = list.querySelector<HTMLElement>(".wx-srv-unheard-item")!;
+      expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+      view.handleStreamEvent({ type: "message_updated", message: {
+        ...words, attachments: [{ ...words.attachments[0]!, urls: { play: "/renewed" } }],
+      } });
+      expect(item.isConnected).toBe(true);
+      expect(item.querySelector("audio")?.getAttribute("src")).toBe("/renewed");
+      expect(item.querySelector(".wx-srv-transcript-text")?.textContent).toBe("Words");
+      view.teardown();
+    } finally {
+      document.elementFromPoint = original;
+      vi.useRealTimers();
+    }
+  });
+
+  it("removes deleted quotes and updates reactions on a heard note still playing in the list", async () => {
+    stubLayout(new Set(["2"]));
+    const target = { ...voiceMessage(1, "Josh", "a1"), text: "Erased words", attachments: [] };
+    const note: Message = {
+      ...voiceMessage(2, "Cupcake", "a2"),
+      replyTo: { seq: 1, sender: "Josh", text: target.text, truncated: false, media: null },
+    };
+    const { view } = await mount([target, note], new Map(), { scope: "a", cursor: 0, ids: [] });
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+    const item = view.element.querySelector<HTMLElement>(".wx-srv-unheard-item")!;
+    const audio = item.querySelector("audio")!;
+    Object.defineProperty(audio, "paused", { value: false });
+    view.handleStreamEvent({ type: "voice_heard", cursor: 1, ids: ["a2"] });
+    expect(item.querySelector(".wx-srv-quote")?.textContent).toContain("Erased words");
+    view.handleStreamEvent({ type: "message_deleted", seq: 1 });
+    expect(item.querySelector(".wx-srv-quote")).toBeNull();
+    view.handleStreamEvent({ type: "message_updated", message: {
+      ...note, replyTo: null, reactions: [{ emoji: "❤️", count: 1, senders: ["Cupcake"] }],
+    } });
+    expect(item.querySelector(".wx-srv-reaction-chip")).not.toBeNull();
+    expect(item.querySelector("audio")).toBe(audio);
+    expect(audio.isConnected).toBe(true);
+    view.teardown();
+  });
   it("keeps a playing note in the list when another participant reacts", async () => {
     stubLayout(new Set(["1"]));
     const note = voiceMessage(1, "Cupcake", "a1");
