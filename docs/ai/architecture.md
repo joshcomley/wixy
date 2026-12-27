@@ -183,6 +183,11 @@ Deep dives: [serving-and-overlay.md](serving-and-overlay.md),
 
 ### `wixy_server/livechat/` — the PIN-protected admin live chat ("Server" panel)
 
+[Unread voice notes](livechat.md#unheard-voice-notes) belong to the listener.
+`server/voiceInbox.ts` merges the authenticated history snapshot, private stream
+and `heardStore.ts` cache. The `voice_heard` table cascades from attachments and
+keeps its cursor separate from the conversation's `events`.
+
 [Mutual reveal](livechat.md#mutual-reveal) uses a cascading message anchor.
 `LiveChatStore.mutual` owns the two seats and consent window. `MutualSummary`
 is the only projection shared with history and the event stream.

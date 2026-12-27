@@ -2102,13 +2102,18 @@ dialog.wx-srv-game-pictures[open] {
 }
 
 .wx-srv-unheard-title {
+  min-width: 0;
+  flex: 1;
   font-weight: 600;
   font-size: 0.9375rem;
 }
 
+.wx-srv-unheard-dismiss-all,
 .wx-srv-unheard-close {
+  flex: none;
   min-height: 44px;
-  padding: 0 16px;
+  padding: 0 10px;
+  font-size: 0.8125rem;
   border-radius: 999px;
   border: 1px solid var(--wx-border);
   background: var(--wx-btn-bg);

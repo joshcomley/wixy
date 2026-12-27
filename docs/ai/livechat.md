@@ -267,7 +267,8 @@ call in `anyio.to_thread.run_sync`.
 
 Tables: `messages`, `attachments`, `events`, `uploads`, `push_subscriptions`, `reactions`,
 `deleted_storage`, `pending_wipe_cleanup`, `pending_scrub`, `attachment_transcripts` (a voice
-note's opt-in transcript, `ON DELETE CASCADE` from its attachment — §15), `device_grants`
+note's opt-in transcript, `ON DELETE CASCADE` from its attachment — §15), `voice_heard` (v29,
+[private markers](#unheard-voice-notes) with the same cascade), `device_grants`
 (schema v9, §16 — auth credentials, not chat content, so delete/wipe leave them alone), and
 `drawings`/`drawing_strokes` (schema v13, Inv 53, §18 — cascade on the anchor message, exactly
 like reactions). Schema migrations are serialized under the SQLite writer lock.
@@ -866,20 +867,34 @@ and the elapsed time. A tap on back/forward jumps 10s (`VOICE_SKIP_S`); holding 
 playback (100ms ticks, real elapsed time) until release. Keyboard activation (click with `detail` 0)
 also skips 10s. Seeking never touches the `mediaPlaying` suspension; pointer events count as R7 activity.
 
-**Unheard voice notes** (`heardStore.ts`, `thread.ts`): nothing on the server tracks whether a voice
-note was listened to — this is per-device state in localStorage `wx-srv-voice-heard`
-(`{since, ids[]}`, newest 1000 ids; unreadable storage = nothing remembered; never sent anywhere).
-A received voice note (sender not this device's name, not view-once, `ready`, created at or after
-`since` — the device's first run of the feature, so old history is not suddenly "unheard") is
-unheard until: playback reaches `HEARD_THRESHOLD` (90%) *during natural playback* (dragging a paused
-note to the end does not count; `onVoiceListened` in `MediaRenderContext`), its transcript is
-requested (`requestTranscription`), or it is dismissed. When any unheard note's bubble has scrolled
-above the thread viewport, `.wx-srv-unheard-tab` ("N unread voice notes", bottom-left; the jump pill
-is bottom-right) appears. It opens `.wx-srv-unheard-view`, a full-screen overlay below the header
-(panic ✕ and lock gestures stay reachable) listing the same `renderBubble(…, embedded)` bubbles —
-same player, skip buttons and transcript block, minus the message-action menu — each with a Dismiss
-button. A note finished while the view is open leaves the list live the moment it stops playing (never
-cut off mid-playback: it waits for `ended`/`pause`); transcript updates patch in place. `detach()`/`teardown()` close it.
+### Unheard voice notes
+
+A received, ready, ordinary voice note is unread from the device's first use of the feature
+until any of the listener's tabs plays 90% naturally, requests transcription, shows or hides
+the transcript, reads the expanded text in the chat, or dismisses it. A paused seek does
+nothing. To count an expanded transcript, `thread.ts` checks for actual text under the
+pointer hit test in the visible thread after a second without scrolling. An incoming
+transcript update by itself does not count.
+
+`voiceInbox.ts` uses the verified Access account. The server derives an opaque scope
+from the site secret and case-folded Access email. People sharing a sign-in share this
+state, including the empty identity in local development. The display name still excludes
+your own messages. The first account to upgrade on a browser inherits its old
+`wx-srv-voice-heard` cache. Each scope now keeps its own `{since, ids}` in local storage
+(latest 1000 IDs), merges storage events, and reconciles previously local reads as pages load.
+A blocked cache leaves memory and server sync working. A failed write retries while unlocked.
+
+Each `voice_heard` row is unique by attachment and scope. A private sequence lets the
+[history and stream contracts](contracts.md) replay concurrent additions across tabs,
+reconnects and processes. There is no shared message update or sender receipt. The newest
+page takes its private cursor before reading messages so a racing read is replayed.
+Older pages supply their own subset of IDs without advancing the live cursor.
+
+When a loaded unread note scrolls off the top, `.wx-srv-unheard-tab` opens the list
+below the chat header. **Dismiss all** marks the current list in batches of up to 256
+attachment IDs. Each item still has Dismiss and Go to message. Neither action deletes
+notes. The count, list and navigation refresh together. An active player stays in the list
+until pause or end, and transcripts update in place. Lock and teardown close the list.
 
 **Going to each unheard note in the chat** (`thread.ts`, decisions/00207). Each list item also has
 **Go to message** (`.wx-srv-unheard-goto`, a gesture boundary): it closes the list and reveals that

@@ -591,7 +591,7 @@ Moved = tuple[CookoutRoundRow, bool]
 MAX_PICTURE_TRIES = 3
 """How many times a round's picture hunt may begin (the first, then re-claims after a hunt died)
 before the wait is ended as `failed`."""
-_LATEST_SCHEMA_VERSION = 28
+_LATEST_SCHEMA_VERSION = 29
 WYR_REVEAL_WINDOW_S = 30.0
 ADVENTURE_ROULETTE_SETTLE_S = 5.0
 """Spec §3.4: the country roulette starts this long after the second spin stops (glide + zoom)."""
@@ -1895,6 +1895,18 @@ class LiveChatStore:
                 if "title" not in columns:
                     conn.execute("ALTER TABLE mutual_reveals ADD COLUMN title TEXT")
                 conn.execute("PRAGMA user_version = 28")
+                current = 28
+            if current < 29:
+                # A separate cursor keeps private reads out of the shared event log.
+                conn.execute("""CREATE TABLE IF NOT EXISTS voice_heard(
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+                    scope TEXT NOT NULL,
+                    UNIQUE(attachment_id, scope))""")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS voice_heard_by_scope ON voice_heard(scope, seq)"
+                )
+                conn.execute("PRAGMA user_version = 29")
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
@@ -6214,6 +6226,50 @@ class LiveChatStore:
                     )
                 )
             return out
+
+    def mark_voice_heard(self, scope: str, ids: Sequence[str]) -> bool:
+        """Accept stale or repeated batches without resurrecting deleted attachments.
+
+        A live voice note can be transcribed before its final rendition is ready.
+        """
+        with self._write_txn() as conn:
+            changed = conn.executemany(
+                "INSERT INTO voice_heard(attachment_id, scope) "
+                "SELECT a.id, ? FROM attachments a JOIN messages m ON a.message_seq=m.seq "
+                "WHERE a.id=? AND a.kind='voice' AND m.view_once_s IS NULL "
+                "ON CONFLICT(attachment_id, scope) DO NOTHING",
+                [(scope, attachment_id) for attachment_id in dict.fromkeys(ids)],
+            )
+            return changed.rowcount > 0
+
+    def voice_heard_cursor(self, scope: str) -> int:
+        with self._read_txn() as conn:
+            return int(
+                conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) FROM voice_heard WHERE scope=?", (scope,)
+                ).fetchone()[0]
+            )
+
+    def voice_heard_ids(self, scope: str, ids: Sequence[str]) -> list[str]:
+        if not ids:
+            return []
+        with self._read_txn() as conn:
+            placeholders = ",".join("?" for _ in ids)
+            rows = conn.execute(
+                "SELECT attachment_id FROM voice_heard "
+                f"WHERE scope=? AND attachment_id IN ({placeholders})",
+                (scope, *ids),
+            )
+            return [row[0] for row in rows]
+
+    def voice_heard_after(self, scope: str, cursor: int) -> list[tuple[int, str]]:
+        with self._read_txn() as conn:
+            rows = conn.execute(
+                "SELECT seq, attachment_id FROM voice_heard "
+                "WHERE scope=? AND seq>? ORDER BY seq LIMIT 256",
+                (scope, cursor),
+            )
+            return [(row[0], row[1]) for row in rows]
 
     def events_after(self, cursor: int, limit: int = 200) -> list[EventRow]:
         with self._read_txn() as conn:

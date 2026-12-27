@@ -29,7 +29,7 @@ import pytest
 
 from tooling.cookout import activate_modes as am
 from wixy_server.livechat.cookout_bank import CookoutBank, load_cookout_bank_or_empty
-from wixy_server.livechat.store import LiveChatStore
+from wixy_server.livechat.store import _LATEST_SCHEMA_VERSION, LiveChatStore
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 V21_COMMIT = "4d2b005c"
@@ -398,7 +398,7 @@ class TestActivationTool:
         probe = am.MachineProbe(root=root, repo=REPO_ROOT)
         assert probe._active_slot() == "blue"
         assert probe._slot_schema("blue") == 24 and probe._slot_schema("green") is None
-        assert probe._db_versions() == [28]
+        assert probe._db_versions() == [_LATEST_SCHEMA_VERSION]
         assert probe.non_classic_round_count() == 1
         probe.write_env("A=1\n")
         assert probe.read_env() == "A=1\n"

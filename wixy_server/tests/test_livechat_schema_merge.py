@@ -46,8 +46,19 @@ def _drop(db: Path, table: str, columns: set[str], version: int) -> None:
         conn.close()
 
 
-def test_the_merged_latest_is_28() -> None:
-    assert _LATEST_SCHEMA_VERSION == 28
+def test_the_merged_latest_is_29() -> None:
+    assert _LATEST_SCHEMA_VERSION == 29
+
+
+def test_voice_heard_upgrade_from_28(tmp_path: Path) -> None:
+    db = _fresh(tmp_path)
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE voice_heard")
+        conn.execute("PRAGMA user_version = 28")
+    conn.close()
+    assert LiveChatStore(db).voice_heard_cursor("account") == 0
+    assert _columns(db, "voice_heard") == {"seq", "attachment_id", "scope"}
+    assert _version(db) == _LATEST_SCHEMA_VERSION
 
 
 def test_a_database_at_mains_latest_version_23_gains_the_cookout_mode(tmp_path: Path) -> None:

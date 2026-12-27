@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "../src/server/api/messages";
 import { createHeardStore } from "../src/server/heardStore";
+import { createVoiceInbox } from "../src/server/voiceInbox";
+import { ServerLockedError } from "../src/server/api/http";
 import type { ServerIdentity } from "../src/server/identity";
 import { mountServerThread } from "../src/server/thread";
 import type { LockHooks, ServerSession } from "../src/server/types";
 
-const { getHistory, getUsage, transcribeAttachment } = vi.hoisted(() => ({
+const { getHistory, getUsage, transcribeAttachment, markVoiceHeard } = vi.hoisted(() => ({
+  markVoiceHeard: vi.fn(),
   getHistory: vi.fn(),
   getUsage: vi.fn(),
   transcribeAttachment: vi.fn(),
@@ -15,6 +18,7 @@ vi.mock("../src/server/api/messages", async (importOriginal) => ({
   getHistory,
   getUsage,
   transcribeAttachment,
+  markVoiceHeard,
 }));
 
 const SESSION: ServerSession = { token: "tok", expiresAt: 9_999_999_999 };
@@ -83,17 +87,19 @@ function stubLayout(offTop: Set<string>): void {
   });
 }
 
-async function mount(messages: Message[], store = new Map<string, string>()) {
-  getHistory.mockResolvedValue({ messages, hasMore: false, cursor: 0 });
+async function mount(messages: Message[], store = new Map<string, string>(), voiceHeard?: { scope: string; cursor: number; ids: string[] }) {
+  getHistory.mockResolvedValue({ messages, hasMore: false, cursor: 0, voiceHeard });
   const win = memoryWindow(store);
-  const view = mountServerThread({ identity: identity(), hooks: hooks(), win, onSettings: vi.fn() });
+  const lockHooks = hooks();
+  const view = mountServerThread({ identity: identity(), hooks: lockHooks, win, onSettings: vi.fn() });
   document.body.appendChild(view.element);
   await view.attach(SESSION);
   await flush();
-  return { view, store };
+  return { view, store, lockHooks };
 }
 
 beforeEach(() => {
+  markVoiceHeard.mockReset().mockResolvedValue(undefined);
   getHistory.mockReset();
   getUsage.mockReset().mockResolvedValue({ mediaAvailable: true, usedBytes: 0, quotaBytes: 10, freeBytes: 10, erasurePending: false });
   transcribeAttachment.mockReset().mockResolvedValue({ kind: "failed" });
@@ -105,6 +111,74 @@ afterEach(() => {
 });
 
 describe("heard store", () => {
+  it("imports local reads for the first account only and drops superseded session responses", async () => {
+    const storage = new Map([["wx-srv-voice-heard", JSON.stringify({ since: 123, ids: ["old"] })]]);
+    const lock = vi.fn();
+    const inbox = createVoiceInbox(memoryWindow(storage), vi.fn(), lock, () => true);
+    const page = (scope: string) => ({
+      messages: [voiceMessage(1, "Cupcake", "old")], hasMore: false, cursor: 0,
+      voiceHeard: { scope, cursor: 0, ids: [] },
+    });
+    let rejectWrite!: (error: Error) => void;
+    markVoiceHeard.mockReturnValueOnce(new Promise<void>((_, reject) => { rejectWrite = reject; }));
+    inbox.attach(SESSION, page("account-one"));
+    expect(inbox.since()).toBe(123);
+    expect(inbox.isHeard("old")).toBe(true);
+    expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["old"]);
+    inbox.detach();
+    inbox.attach({ ...SESSION, token: "new" }, page("account-two"));
+    rejectWrite(new ServerLockedError());
+    await flush();
+    expect(lock).not.toHaveBeenCalled();
+    expect(inbox.isHeard("old")).toBe(false);
+    expect(markVoiceHeard).toHaveBeenCalledTimes(1);
+    inbox.detach();
+  });
+
+  it("retries an interrupted save in bounded batches and cancels retries when locked", async () => {
+    vi.useFakeTimers();
+    try {
+      const inbox = createVoiceInbox(memoryWindow(), vi.fn(), vi.fn(), () => true);
+      inbox.attach(SESSION, { messages: [], hasMore: false, cursor: 0, voiceHeard: { scope: "me", cursor: 0, ids: [] } });
+      const ids = Array.from({ length: 257 }, (_, i) => String(i));
+      markVoiceHeard.mockRejectedValueOnce(new Error("offline"));
+      inbox.mark(ids);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(markVoiceHeard.mock.calls.map(([, batch]) => batch.length)).toEqual([256, 256, 1]);
+      markVoiceHeard.mockRejectedValueOnce(new Error("offline"));
+      inbox.mark(["again"]);
+      await flush();
+      inbox.detach();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(markVoiceHeard).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores playback and transcription of the user's own notes", async () => {
+    getUsage.mockResolvedValue({ transcriptionAvailable: true });
+    const { view } = await mount([voiceMessage(1, "Josh", "mine")], new Map(), { scope: "me", cursor: 0, ids: [] });
+    const audio = view.element.querySelector<HTMLAudioElement>("audio")!;
+    audio.dispatchEvent(new Event("ended"));
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-transcript button")!.click();
+    await flush();
+    expect(markVoiceHeard).not.toHaveBeenCalled();
+    view.teardown();
+  });
+
+  it("two tabs cannot overwrite one another's reads from stale copies", () => {
+    const win = memoryWindow();
+    const a = createHeardStore(win);
+    const b = createHeardStore(win);
+    a.since();
+    b.since();
+    a.markHeard("a");
+    b.markHeard("b");
+    const fresh = createHeardStore(win);
+    expect(fresh.isHeard("a")).toBe(true);
+    expect(fresh.isHeard("b")).toBe(true);
+  });
   it("remembers heard ids and a first-run baseline, and survives unreadable storage", () => {
     const store = new Map<string, string>();
     const win = memoryWindow(store);
@@ -122,6 +196,52 @@ describe("heard store", () => {
 });
 
 describe("unheard voice notes", () => {
+  it("a superseded save cannot lock a renewed session while its history is pending", async () => {
+    stubLayout(new Set(["1"]));
+    const messages = [voiceMessage(1, "Cupcake", "a1")];
+    const voiceHeard = { scope: "a", cursor: 0, ids: [] };
+    const { view, lockHooks } = await mount(messages, new Map(), voiceHeard);
+    let reject!: (error: Error) => void;
+    markVoiceHeard.mockReturnValueOnce(new Promise<void>((_, fail) => { reject = fail; }));
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-dismiss")!.click();
+    let release!: () => void;
+    getHistory.mockReturnValueOnce(new Promise((resolve) => {
+      release = () => resolve({ messages, hasMore: false, cursor: 0, voiceHeard });
+    }));
+    const refresh = view.attach({ ...SESSION, token: "replacement" });
+    reject(new ServerLockedError());
+    await flush();
+    release();
+    await refresh;
+    expect(lockHooks.lockNow).not.toHaveBeenCalled();
+    expect(markVoiceHeard).toHaveBeenLastCalledWith({ ...SESSION, token: "replacement" }, ["a1"]);
+    view.teardown();
+  });
+
+  it("combines the account snapshot, live reads and Dismiss all without swallowing new arrivals", async () => {
+    stubLayout(new Set(["1", "2", "3", "4", "5", "6"]));
+    const notes = [1, 2, 3, 4].map((seq) => voiceMessage(seq, "Cupcake", "a" + seq));
+    const { view } = await mount([...notes, voiceMessage(5, "Josh", "mine")], new Map(), {
+      scope: "account", cursor: 5, ids: ["a1"],
+    });
+    const tab = view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!;
+    expect(tab.textContent).toBe("3 unread voice notes");
+    tab.click();
+    const overlay = view.element.querySelector<HTMLElement>(".wx-srv-unheard-view")!;
+    view.handleStreamEvent({ type: "voice_heard", ids: ["a2"], cursor: 6 });
+    expect(overlay.querySelectorAll(".wx-srv-unheard-item")).toHaveLength(2);
+    const all = overlay.querySelector<HTMLButtonElement>(".wx-srv-unheard-dismiss-all")!;
+    all.click();
+    expect(overlay.querySelectorAll(".wx-srv-unheard-item")).toHaveLength(0);
+    expect(all.hidden).toBe(true);
+    expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a3", "a4"]);
+    view.handleStreamEvent({ type: "message", message: voiceMessage(6, "Cupcake", "new") });
+    expect(overlay.querySelectorAll(".wx-srv-unheard-item")).toHaveLength(1);
+    expect(all.hidden).toBe(false);
+    view.teardown();
+  });
+
   it("shows a tab counting unheard notes that scrolled off the top, never your own", async () => {
     stubLayout(new Set(["1", "2", "3"]));
     const { view } = await mount([
@@ -215,6 +335,43 @@ describe("unheard voice notes", () => {
     audio.currentTime = 99;
     audio.dispatchEvent(new Event("timeupdate"));
     expect(view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.hidden).toBe(false);
+    view.teardown();
+  });
+
+  it("counts a visible transcript in the chat, never one hidden behind another view", async () => {
+    vi.useFakeTimers();
+    const original = document.elementFromPoint;
+    try {
+      stubLayout(new Set());
+      const note = voiceMessage(1, "Cupcake", "a1");
+      const message = { ...note, attachments: [{ ...note.attachments[0]!, transcript: { status: "done" as const, text: "Words" } }] };
+      document.elementFromPoint = () => document.body;
+      const { view } = await mount([message], new Map(), { scope: "one", cursor: 0, ids: [] });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(markVoiceHeard).not.toHaveBeenCalled();
+      document.elementFromPoint = () => view.element.querySelector(".wx-srv-transcript-text");
+      view.element.querySelector(".wx-srv-thread")!.dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+      view.teardown();
+    } finally {
+      document.elementFromPoint = original;
+      vi.useRealTimers();
+    }
+  });
+
+  it("opening an existing transcript counts as reading it, but just receiving it does not", async () => {
+    stubLayout(new Set(["1"]));
+    const note = voiceMessage(1, "Cupcake", "a1");
+    const message = { ...note, attachments: [{ ...note.attachments[0]!, transcript: { status: "done" as const, text: "Words" } }] };
+    const { view } = await mount([message], new Map(), { scope: "one", cursor: 0, ids: [] });
+    const tab = view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!;
+    expect(tab.hidden).toBe(false);
+    const toggle = () => view.element.querySelector<HTMLButtonElement>(".wx-srv-transcript-toggle")!.click();
+    toggle();
+    toggle();
+    expect(markVoiceHeard).toHaveBeenCalledExactlyOnceWith(SESSION, ["a1"]);
+    expect(tab.hidden).toBe(true);
     view.teardown();
   });
 

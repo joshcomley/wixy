@@ -11,6 +11,7 @@ import type { Message } from "./api/messages";
 import type { ServerSession } from "./types";
 
 export type ServerStreamEvent =
+  | { readonly type: "voice_heard"; readonly cursor: number; readonly ids: readonly string[] }
   | { readonly type: "gift_open"; readonly seq: number }
   | { readonly type: "message"; readonly message: Message }
   | { readonly type: "message_updated"; readonly message: Message }
@@ -44,6 +45,7 @@ export interface ServerStreamHandle {
 }
 
 export interface OpenServerStreamDeps {
+  voiceAfter?: number | null;
   win?: Window;
   fetchImpl?: typeof fetch;
 }
@@ -92,6 +94,12 @@ export function parseSseFrame(raw: string): SseFrame | null {
 export function mapSseEvent(frame: SseFrame): ServerStreamEvent | null {
   try {
     switch (frame.event) {
+      case "voice_heard": {
+        const { cursor, ids } = JSON.parse(frame.data);
+        if (frame.id !== null || !Number.isSafeInteger(cursor) || cursor <= 0 ||
+            !Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return null;
+        return { type: "voice_heard", cursor, ids };
+      }
       case "message":
         return { type: "message", message: JSON.parse(frame.data) as Message };
       case "message_updated":
@@ -137,6 +145,7 @@ export function openServerStream(
   const win = deps.win ?? window;
   const fetchImpl = deps.fetchImpl ?? fetch;
   let cursor = after;
+  let voiceAfter = deps.voiceAfter;
   let closed = false;
   let controller: AbortController | null = null;
   let backoffIndex = 0;
@@ -173,7 +182,8 @@ export function openServerStream(
 
     let response: Response;
     try {
-      response = await fetchImpl(`${SERVER_API_BASE}/stream?after=${cursor}`, {
+      const voiceQuery = voiceAfter == null ? "" : `&voiceAfter=${voiceAfter}`;
+      response = await fetchImpl(`${SERVER_API_BASE}/stream?after=${cursor}${voiceQuery}`, {
         headers: { "X-Wixy-Server-Token": session.token, Accept: "text/event-stream" },
         signal: controller.signal,
       });
@@ -218,6 +228,7 @@ export function openServerStream(
           const mapped = mapSseEvent(frame);
           if (mapped === null) continue;
           onEvent(mapped);
+          if (mapped.type === "voice_heard") voiceAfter = mapped.cursor;
           if (mapped.type === "locked") receivedLocked = true;
         }
       }

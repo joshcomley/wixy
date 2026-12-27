@@ -133,7 +133,23 @@ export function parseWyrRefKind(value: unknown): WyrRefKind | null {
   return value === "wyr" || value === "adventure" || value === "cookout" ? value : null;
 }
 
+export interface VoiceHeard {
+  readonly scope: string;
+  readonly cursor: number | null;
+  readonly ids: readonly string[];
+}
+
+export async function markVoiceHeard(session: ServerSession, ids: readonly string[]): Promise<void> {
+  const response = await serverFetch("/voice-heard", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  }, session);
+  if (!response.ok) throw new Error(`Couldn't save voice note status (${response.status}).`);
+}
+
 export interface HistoryPage {
+  readonly voiceHeard?: VoiceHeard;
   readonly pendingMutual?: Message;
   readonly messages: readonly Message[];
   readonly hasMore: boolean;
