@@ -681,6 +681,65 @@ describe("unheard voice notes", () => {
     view.teardown();
   });
 
+  it.each([true, false])("refreshes the open lightbox for the selected photo during mixed media renewal (paused=%s)", async (paused) => {
+    const note = voiceMessage(1, "Cupcake", "a1");
+    const mixed: Message = { ...note, attachments: [
+      { ...note.attachments[0]!, kind: "photo", id: "first", urls: { full: "/first" } },
+      note.attachments[0]!,
+      { ...note.attachments[0]!, kind: "photo", id: "second", urls: { full: "/second", thumb: "/small" } },
+    ] };
+    const voiceHeard = { scope: "a", cursor: 0, ids: [] };
+    const { view } = await mount([mixed], new Map(), voiceHeard);
+    const audio = view.element.querySelector("audio")!;
+    Object.defineProperty(audio, "paused", { value: paused });
+    const second = view.element.querySelectorAll<HTMLButtonElement>(".wx-srv-photo-thumb")[1]!;
+    second.click();
+    const image = document.querySelector(".wx-chat-lightbox img")!;
+    expect(image.getAttribute("src")).toBe("/second");
+    const renewed: Message = { ...mixed, attachments: [
+      { ...mixed.attachments[0]!, urls: { full: "/first-new" } },
+      { ...mixed.attachments[1]!, urls: { play: "/voice-new" } },
+      { ...mixed.attachments[2]!, urls: { full: "/second-new", thumb: "/small-new" } },
+    ] };
+    getHistory.mockResolvedValueOnce({ messages: [renewed], hasMore: false, cursor: 0, voiceHeard });
+    await view.attach({ ...SESSION, token: "renewed" });
+    expect(audio.isConnected).toBe(true);
+    expect(second.querySelector("img")?.getAttribute("src")).toBe("/small-new");
+    expect(image.isConnected).toBe(true);
+    expect(image.getAttribute("src")).toBe("/second-new");
+    view.teardown();
+  });
+
+  it("preserves paused mixed media positions through renewal in both views", async () => {
+    stubLayout(new Set(["1"]));
+    const note = voiceMessage(1, "Cupcake", "a1");
+    const mixed: Message = { ...note, attachments: [
+      note.attachments[0]!,
+      { ...note.attachments[0]!, id: "v1", kind: "video", urls: { play: "/video", poster: "/poster" } },
+    ] };
+    const voiceHeard = { scope: "a", cursor: 0, ids: [] };
+    const { view } = await mount([mixed], new Map(), voiceHeard);
+    view.element.querySelector<HTMLButtonElement>(".wx-srv-unheard-tab")!.click();
+    const players = Array.from(view.element.querySelectorAll<HTMLMediaElement>("audio, video"));
+    expect(players).toHaveLength(4);
+    for (const player of players) player.currentTime = player.tagName === "AUDIO" ? 12 : 25;
+    const renewed: Message = { ...mixed, attachments: [
+      { ...mixed.attachments[0]!, urls: { play: "/new-voice" } },
+      { ...mixed.attachments[1]!, urls: { play: "/new-video", poster: "/new-poster" } },
+    ] };
+    getHistory.mockResolvedValueOnce({ messages: [renewed], hasMore: false, cursor: 0, voiceHeard });
+    await view.attach({ ...SESSION, token: "renewed" });
+    for (const player of players) {
+      const voice = player.tagName === "AUDIO";
+      expect(player.isConnected).toBe(true);
+      expect(player.paused).toBe(true);
+      expect(player.currentTime).toBe(voice ? 12 : 25);
+      expect(player.getAttribute("src")).toBe(voice ? "/new-voice" : "/new-video");
+      if (!voice) expect(player.getAttribute("poster")).toBe("/new-poster");
+    }
+    view.teardown();
+  });
+
   it("keeps a playing note in the list when another participant reacts", async () => {
     stubLayout(new Set(["1"]));
     const note = voiceMessage(1, "Cupcake", "a1");
