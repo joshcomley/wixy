@@ -1,0 +1,39 @@
+Purdi’s Wixie for Windows 11 (64-bit Intel or AMD)
+
+The initial destination is Josh's current Cottage Aesthetics website.
+Publish can change the live site. Use your own GitHub account with write
+access to joshcomley/cottage-aesthetics-preview. Never share passwords.
+
+1. Right-click the ZIP, choose Extract All, then open the Wixie folder.
+2. Double-click Open Wixie. On first use, accept installation of Git and
+   Claude Code if prompted. If Windows Package Manager is unavailable, install
+   Git for Windows from git-scm.com and Claude Code from claude.com/code.
+   Open Wixie again after installation.
+3. Press Enter to select Josh's site on first use. Wixie remembers the choice.
+   Sign in to GitHub when prompted. Sign into Claude Code with your own
+   Claude account. You need internet access and a plan that includes Claude Code.
+4. Type requests into Claude. For example, "Make the welcome heading warmer.
+   Show me the change before sending it to GitHub." Approving the push saves
+   the change to GitHub main. Wait about 10 seconds, then refresh Wixie.
+5. Use the browser editor for visual changes. Avoid changing the same text
+   in both places. Review your changes and click Publish to update wixy-live.
+   GitHub Pages can take a few minutes. Check the public website afterwards.
+6. When finished, type /exit in Claude, then press Enter to stop Wixie.
+   Close the browser tab. Double-click Open Wixie again whenever you want.
+
+Keep this folder together. Updates can be extracted to a new folder.
+Drafts and Claude's site copy live in %LOCALAPPDATA%\Wixie. Keep that folder
+even when upgrading. Unpublished visual edits stay on this laptop.
+If Git reports a conflict, stop and ask for help. Keep your files intact.
+If publishing fails, check GitHub access and the public site before retrying.
+Never paste a password or token into chat.
+
+Moving to your own GitHub copy later
+Finish any outstanding edits first. Copy the site files and history to your
+own repository on main. Review the Pages workflow and remove the old domain
+before enabling Actions. Set the WIXY_PUBLIC_DOMAIN repository variable to
+the new domain. Set Pages to GitHub Actions and allow wixy-live to
+deploy. Close Wixie and double-click Change website. Paste your new GitHub
+repository URL and enter the public domain or press Enter for an Actions link.
+Each repository keeps separate drafts and history. Changing websites does
+not copy unpublished work or transfer a domain.

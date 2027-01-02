@@ -501,7 +501,16 @@ def _stage_commit_push(repo: Path, message: str, branch: str) -> tuple[str, bool
 
 
 def _tag_and_push(repo: Path, version: int, message: str, sha: str) -> None:
-    tag_name = f"wixy-publish-v{version}"
+    from uuid import uuid4
+
+    from wixy_server.checkout import is_laptop_repo
+
+    # Each laptop has an independent ledger starting at one.
+    tag_name = (
+        f"wixy-laptop-v{version}-{uuid4().hex}"
+        if is_laptop_repo(repo)
+        else f"wixy-publish-v{version}"
+    )
     tag_result = run_git(
         [
             "-c",
