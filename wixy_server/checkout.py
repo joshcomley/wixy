@@ -37,6 +37,8 @@ def configure_laptop(repo: Path) -> None:
 
 def is_laptop_repo(repo: Path | None) -> bool:
     return _laptop_repo is not None and repo is not None and repo.resolve() == _laptop_repo
+
+
 _LOG_FIELD_SEP = "\x1f"  # ASCII unit separator — never appears in a commit subject/author
 
 LIVE_MIRROR_REF = "wixy-live"
