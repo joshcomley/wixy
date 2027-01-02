@@ -26,6 +26,17 @@ from pathlib import Path
 from wixy_server.treelock import tree_lock
 
 _GIT_TIMEOUT_S = 60
+_laptop_repo: Path | None = None
+
+
+def configure_laptop(repo: Path) -> None:
+    """Called only in the dedicated laptop process, before starting any threads."""
+    global _laptop_repo
+    _laptop_repo = repo.resolve()
+
+
+def is_laptop_repo(repo: Path | None) -> bool:
+    return _laptop_repo is not None and repo is not None and repo.resolve() == _laptop_repo
 _LOG_FIELD_SEP = "\x1f"  # ASCII unit separator — never appears in a commit subject/author
 
 LIVE_MIRROR_REF = "wixy-live"
@@ -43,8 +54,11 @@ def run_git(args: list[str], *, cwd: Path | None = None) -> subprocess.Completed
     """The shared git-subprocess runner (credential.helper disabled, timeout-bounded)
     — every git invocation anywhere in `wixy_server`, read or write, goes through
     this one function so the convention can't silently drift between callers."""
+    # Laptop setup pre-clones with the owner's Git. Only that checkout may
+    # continue using the owner's configured credential manager.
+    options = [] if is_laptop_repo(cwd) else ["-c", "credential.helper="]
     return subprocess.run(
-        ["git", "-c", "credential.helper=", *args],
+        ["git", *options, *args],
         cwd=cwd,
         capture_output=True,
         text=True,
